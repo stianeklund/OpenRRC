@@ -1,0 +1,921 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "../src/rtp/rtp.h"
+#include "test.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static const uint8_t PEER[4] = {192, 168, 1, 50};
+static const uint8_t OTHER[4] = {192, 168, 1, 51};
+
+struct fake {
+    int opens, closes, sends, ptt_calls, clears;
+    uint16_t open_port;
+    uint8_t open_tos;
+    bool open_ok;
+    uint8_t sent[RTP_PKT_MAX];
+    size_t sent_len;
+    uint8_t sent_ip[4];
+    uint16_t sent_port;
+    enum rtp_rx_ptt ptt_last;
+    char logs[512];
+    /* Audio interrupt model: blocked between audio_lock(true) and the matching (false); one raised inside a locked section
+     * (tick_on_lock) runs when the outermost section ends, as the VIC delivers a masked source once it is enabled again. */
+    int lock_depth, locks;
+    void (*tick_on_lock)(void);
+    bool tick_pending;
+    void (*tick_in_send)(void);         /* audio tick while udp_send runs (outside any locked section) */
+};
+
+static struct fake fk;
+static struct rtp_env env;
+static struct rtp rtp;
+
+static bool f_open(void *c, uint16_t port, uint8_t tos)
+{
+    (void)c;
+    ++fk.opens;
+    fk.open_port = port;
+    fk.open_tos = tos;
+    return fk.open_ok;
+}
+static void f_close(void *c) { (void)c; ++fk.closes; }
+static void f_send(void *c, const uint8_t ip[4], uint16_t port, const uint8_t *d, size_t n)
+{
+    (void)c;
+    if (fk.tick_in_send != NULL) {
+        void (*tick)(void) = fk.tick_in_send;
+        fk.tick_in_send = NULL;
+        tick();
+    }
+    ++fk.sends;
+    memcpy(fk.sent, d, n);
+    fk.sent_len = n;
+    memcpy(fk.sent_ip, ip, 4);
+    fk.sent_port = port;
+}
+static void f_ptt(void *c, enum rtp_rx_ptt s) { (void)c; ++fk.ptt_calls; fk.ptt_last = s; }
+static void f_clear(void *c) { (void)c; ++fk.clears; }
+static void f_audio_lock(void *c, bool locked)
+{
+    (void)c;
+    if (locked) {
+        if (fk.lock_depth++ == 0) {
+            ++fk.locks;
+            fk.tick_pending = fk.tick_on_lock != NULL;
+        }
+        return;
+    }
+    if (--fk.lock_depth == 0 && fk.tick_pending) {
+        void (*tick)(void) = fk.tick_on_lock;
+        fk.tick_on_lock = NULL;
+        fk.tick_pending = false;
+        tick();
+    }
+}
+static void f_log(void *c, uint8_t tag, const char *t)
+{
+    (void)tag;
+    (void)c;
+    size_t used = strlen(fk.logs), n = strlen(t);
+    if (used + n < sizeof fk.logs)
+        memcpy(&fk.logs[used], t, n + 1);
+}
+
+static void setup(void)
+{
+    struct rtp_hal hal = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_log, NULL, f_audio_lock};
+    memset(&fk, 0, sizeof fk);
+    fk.open_ok = true;
+    memset(&env, 0, sizeof env);
+    env.call_active = true;
+    env.mode = 2;
+    rtp_init(&rtp, &hal, &env);
+}
+
+static void enable(void)
+{
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+}
+
+static size_t make_pkt(uint8_t *b, uint8_t pt, uint16_t seq, uint8_t flags, uint32_t ssrc, size_t len)
+{
+    memset(b, 0, len);
+    b[0] = 0x80;
+    b[1] = pt;
+    b[2] = (uint8_t)(seq >> 8);
+    b[3] = (uint8_t)seq;
+    b[8] = (uint8_t)(ssrc >> 24);
+    b[9] = (uint8_t)(ssrc >> 16);
+    b[10] = (uint8_t)(ssrc >> 8);
+    b[11] = (uint8_t)ssrc;
+    b[13] = flags;
+    b[16] = (uint8_t)seq;  /* marker byte in the data to identify the frame */
+    return len;
+}
+
+static bool rx(uint16_t seq)
+{
+    uint8_t b[40];
+    size_t n = make_pkt(b, 100, seq, 0, 1, sizeof b);
+    return rtp_receive(&rtp, PEER, 13001, b, n);
+}
+
+static int play_seq(void)
+{
+    struct rtp_frame f;
+    if (!rtp_playout_next(&rtp, &f))
+        return -1;
+    int s = (f.data[2] << 8) | f.data[3];
+    rtp_send(&rtp);
+    return s;
+}
+
+static void defaults_and_setters(void)
+{
+    setup();
+    CHECK_EQ_INT(4, rtp_set_jitter_depth(&rtp, 0));
+    CHECK_EQ_INT(3, rtp_set_jitter_start(&rtp, 0));
+    CHECK_EQ_INT(4, rtp_set_jitter_depth(&rtp, 17));
+    CHECK_EQ_INT(16, rtp_set_jitter_depth(&rtp, 16));
+    CHECK_EQ_INT(1, rtp_set_jitter_depth(&rtp, 1));
+    CHECK_EQ_INT(1, rtp.jitter_depth);
+    CHECK_EQ_INT(3, rtp_set_jitter_start(&rtp, 1));  /* start must be < depth: rejected */
+    rtp_set_jitter_depth(&rtp, 8);
+    CHECK_EQ_INT(7, rtp_set_jitter_start(&rtp, 7));
+    CHECK_EQ_INT(7, rtp_set_jitter_start(&rtp, 8));
+    CHECK_EQ_INT(7, rtp_set_jitter_start(&rtp, 0));
+    rtp_set_jitter_depth(&rtp, 16);
+    CHECK_EQ_INT(15, rtp_set_jitter_start(&rtp, 15));
+    CHECK_EQ_INT(15, rtp_set_jitter_start(&rtp, 16));
+    CHECK_EQ_INT(300, rtp_jitter_delay_ms(&rtp, 20));
+    rtp_set_tos(&rtp, 46);
+    CHECK_EQ_INT(184, rtp.tos);
+}
+
+static void enable_disable(void)
+{
+    setup();
+    rtp_set_tos(&rtp, 46);
+    uint8_t dest[4] = {10, 0, 0, 7};
+    CHECK(rtp_enable(&rtp, dest, 20000, dest, 13001));
+    CHECK_EQ_INT(13001, fk.open_port);
+    CHECK_EQ_INT(184, fk.open_tos);
+    CHECK_EQ_STR("rtp: enable, send to 10.0.0.7:20000, accept 10.0.0.7, local port 13001\n", fk.logs);
+    CHECK_EQ_INT(20000, rtp_tx_port(&rtp));
+    CHECK_EQ_INT(13001, rtp_local_port(&rtp));
+    CHECK(rtp.prebuffering);
+
+    env.ptt_state = 1;
+    rtp.rx_timeout = 30;
+    rtp.rx_activity = 2;
+    fk.logs[0] = 0;
+    rtp_disable(&rtp);
+    CHECK_EQ_STR("rtp: disable\n", fk.logs);
+    CHECK_EQ_INT(1, fk.closes);
+    CHECK_EQ_INT(0, env.ptt_state);
+    CHECK_EQ_INT(0, rtp.rx_timeout);
+    CHECK_EQ_INT(0, rtp.rx_activity);
+    CHECK_EQ_INT(1, fk.clears);
+
+    rtp_disable(&rtp);  /* second disable: counters only, no socket action */
+    CHECK_EQ_INT(1, fk.closes);
+    CHECK_EQ_INT(2, fk.clears);
+    CHECK(rtp_tx_acquire(&rtp) == NULL);
+}
+
+static void enable_failure(void)
+{
+    setup();
+    fk.open_ok = false;
+    CHECK(!rtp_enable(&rtp, PEER, 1, PEER, 2));
+    CHECK(strstr(fk.logs, "rtp: cannot open the UDP socket\n") != NULL);
+    CHECK(!rx(1));
+}
+
+static void rx_filters(void)
+{
+    uint8_t b[64];
+    setup();
+    enable();
+    size_t n = make_pkt(b, 100, 1, 0, 1, 32);
+
+    env.call_active = false;
+    CHECK(!rtp_receive(&rtp, PEER, 13001, b, n));
+    CHECK_EQ_INT(0, rtp.rx_timeout);
+    env.call_active = true;
+
+    CHECK(!rtp_receive(&rtp, OTHER, 13001, b, n));
+    CHECK_EQ_INT(0, rtp.rx_timeout);
+    CHECK_EQ_INT(0, fk.ptt_calls);
+
+    CHECK(!rtp_receive(&rtp, PEER, 13001, b, 15));  /* shorter than the frame header */
+    b[0] = 0x40;
+    CHECK(!rtp_receive(&rtp, PEER, 13001, b, n));   /* bit 7 clear */
+    b[0] = 0xc0;                                    /* only bit 7 matters */
+    CHECK(rtp_receive(&rtp, PEER, 13001, b, n));
+    CHECK_EQ_INT(1, rtp.queue_len);
+
+    uint8_t big[RTP_PKT_MAX + 1];
+    n = make_pkt(big, 100, 2, 0, 1, sizeof big);
+    CHECK(!rtp_receive(&rtp, PEER, 13001, big, n));
+    CHECK(strstr(fk.logs, "rtp: received packet too large\n") != NULL);
+    n = make_pkt(big, 100, 3, 0, 1, RTP_PKT_MAX);
+    CHECK(rtp_receive(&rtp, PEER, 13001, big, n));
+}
+
+static void rx_payload_types(void)
+{
+    uint8_t b[32];
+    for (int pt = 0; pt < 128; ++pt) {
+        setup();
+        enable();
+        size_t n = make_pkt(b, (uint8_t)pt, 1, 0, 1, sizeof b);
+        bool want = pt == 8 || (pt >= 100 && pt <= 113);
+        CHECK_EQ_INT(want, rtp_receive(&rtp, PEER, 13001, b, n));
+        if (!want) {
+            char exp[64];
+            (void)snprintf(exp, sizeof exp, "rtp: unknown payload type %i\n", pt);
+            CHECK(strstr(fk.logs, exp) != NULL);
+        }
+    }
+    setup();
+    enable();
+    make_pkt(b, 0x80 | 100, 1, 0, 1, sizeof b);  /* marker bit is ignored */
+    CHECK(rtp_receive(&rtp, PEER, 13001, b, sizeof b));
+}
+
+static void rx_side_effects(void)
+{
+    uint8_t b[32];
+    setup();
+    enable();
+    fk.logs[0] = 0;
+    size_t n = make_pkt(b, 100, 5, 0, 1, sizeof b);
+    CHECK(rtp_receive(&rtp, PEER, 40000, b, n));
+    CHECK_EQ_INT(40000, rtp_tx_port(&rtp));
+    CHECK_EQ_STR("rtp: send port now 40000\n", fk.logs);
+    CHECK_EQ_INT(3, rtp.rx_activity);
+    CHECK_EQ_INT(60, rtp.rx_timeout);
+    CHECK_EQ_INT(60, rtp_activity_counter(&rtp));
+    CHECK_EQ_INT(1, fk.clears);
+    fk.logs[0] = 0;
+    CHECK(rtp_receive(&rtp, PEER, 40000, b, n) == false);  /* duplicate */
+    CHECK_EQ_STR("D", fk.logs);
+
+    /* transmit goes to the new port */
+    uint8_t *t = rtp_tx_acquire(&rtp);
+    make_pkt(t, 100, 1, 0, 0, 20);
+    rtp_tx_acquire(&rtp);
+    rtp_send(&rtp);
+    CHECK_EQ_INT(40000, fk.sent_port);
+    CHECK(memcmp(fk.sent_ip, PEER, 4) == 0);
+}
+
+static void rx_log_every_64(void)
+{
+    setup();
+    enable();
+    env.log_packets = true;
+    rx(64);
+    CHECK_EQ_STR("rtp: enable, send to 192.168.1.50:13001, accept 192.168.1.50, local port 13001\nrtp: packet received\n", fk.logs);
+    fk.logs[0] = 0;
+    rx(65);
+    CHECK_EQ_STR("", fk.logs);
+}
+
+static void rx_ptt_mapping(void)
+{
+    uint8_t b[32];
+    setup();
+    enable();
+    size_t n;
+
+    n = make_pkt(b, 100, 1, 2, 1, sizeof b);
+    CHECK(rtp_receive(&rtp, PEER, 13001, b, n));
+    CHECK_EQ_INT(RTP_RX_PTT_ON, fk.ptt_last);
+    n = make_pkt(b, 100, 2, 4, 1, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    CHECK_EQ_INT(RTP_RX_PTT_ON_ALT, fk.ptt_last);
+    n = make_pkt(b, 100, 3, 6, 1, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    CHECK_EQ_INT(RTP_RX_PTT_ON_ALT, fk.ptt_last);
+    n = make_pkt(b, 100, 4, 1, 1, sizeof b);  /* stereo bit only */
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    CHECK_EQ_INT(RTP_RX_PTT_RELEASE, fk.ptt_last);
+    CHECK_EQ_INT(4, fk.ptt_calls);
+
+    /* ignored on a control panel and in modes 0 and 11 */
+    env.control_panel = true;
+    n = make_pkt(b, 100, 5, 2, 1, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    env.control_panel = false;
+    env.mode = 0;
+    n = make_pkt(b, 100, 6, 2, 1, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    env.mode = 11;
+    n = make_pkt(b, 100, 7, 2, 1, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    CHECK_EQ_INT(4, fk.ptt_calls);
+
+    /* rejected packets never key the radio (deviation D1) */
+    env.mode = 2;
+    n = make_pkt(b, 100, 8, 2, 1, sizeof b);
+    CHECK(!rtp_receive(&rtp, OTHER, 13001, b, n));
+    CHECK_EQ_INT(4, fk.ptt_calls);
+}
+
+static void ssrc_tracking(void)
+{
+    uint8_t b[32];
+    setup();
+    enable();
+    rtp.rx_ssrc_changed = false;
+    size_t n = make_pkt(b, 100, 1, 0, 0xdeadbeef, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    CHECK(rtp.rx_ssrc_changed);
+    CHECK(rtp.rx_ssrc == 0xdeadbeefu);
+    rtp.rx_ssrc_changed = false;
+    n = make_pkt(b, 100, 2, 0, 0xdeadbeef, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    CHECK(!rtp.rx_ssrc_changed);
+    n = make_pkt(b, 100, 3, 0, 7, sizeof b);
+    rtp_receive(&rtp, PEER, 13001, b, n);
+    CHECK(rtp.rx_ssrc_changed);
+    CHECK_EQ_INT(3, rtp.queue_len);  /* a new SSRC does not flush the queue */
+}
+
+static void playout_prebuffers(void)
+{
+    setup();
+    enable();
+    CHECK_EQ_INT(-1, play_seq());
+    rx(1);
+    rx(2);
+    CHECK_EQ_INT(-1, play_seq());  /* start threshold is 3 */
+    CHECK(rtp.prebuffering);
+    rx(3);
+    CHECK_EQ_INT(1, play_seq());
+    CHECK_EQ_INT(2, play_seq());
+    CHECK_EQ_INT(3, play_seq());
+    CHECK_EQ_INT(-1, play_seq());   /* underrun */
+    CHECK(rtp.prebuffering);
+    rx(4);
+    rx(5);
+    CHECK_EQ_INT(-1, play_seq());   /* refills to 3 again */
+    rx(6);
+    CHECK_EQ_INT(4, play_seq());
+    rx(7);
+    CHECK_EQ_INT(5, play_seq());
+    CHECK_EQ_INT(6, play_seq());
+    CHECK_EQ_INT(7, play_seq());
+    CHECK_EQ_INT(0, rtp.queue_len);
+}
+
+static void playout_repeats_without_send(void)
+{
+    struct rtp_frame f;
+    setup();
+    enable();
+    rx(1); rx(2); rx(3);
+    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(1, f.data[3]);
+    CHECK(rtp_playout_next(&rtp, &f));  /* not removed until rtp_send() */
+    CHECK_EQ_INT(1, f.data[3]);
+    CHECK_EQ_INT(40, f.len);
+    rtp_send(&rtp);
+    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(2, f.data[3]);
+}
+
+static void reorder_and_duplicates(void)
+{
+    setup();
+    enable();
+    rx(10);
+    rx(12);
+    rx(11);
+    CHECK_EQ_INT(3, rtp.queue_len);
+    fk.logs[0] = 0;
+    CHECK(!rx(11));
+    CHECK_EQ_STR("D", fk.logs);
+    CHECK_EQ_INT(3, rtp.queue_len);
+    CHECK_EQ_INT(10, play_seq());
+    CHECK_EQ_INT(11, play_seq());
+    CHECK_EQ_INT(12, play_seq());
+}
+
+static void sequence_wraparound(void)
+{
+    setup();
+    enable();
+    rtp_set_jitter_depth(&rtp, 8);
+    rtp_set_jitter_start(&rtp, 1);
+    rx(65530);
+    CHECK_EQ_INT(65530, play_seq());
+    rtp_set_jitter_start(&rtp, 4);
+    rx(65535);
+    rx(1);
+    rx(65534);
+    rx(0);
+    CHECK_EQ_INT(65534, play_seq());
+    CHECK_EQ_INT(65535, play_seq());
+    CHECK_EQ_INT(0, play_seq());
+    CHECK_EQ_INT(1, play_seq());
+}
+
+static void late_frames_dropped(void)
+{
+    setup();
+    enable();
+    rx(100); rx(101); rx(102);
+    CHECK_EQ_INT(100, play_seq());
+    rx(103);
+    fk.logs[0] = 0;
+    CHECK(!rx(100));  /* equal to the last played */
+    CHECK_EQ_STR("*", fk.logs);
+    CHECK(!rx(86));   /* 14 behind: late */
+    CHECK(rx(85));    /* 15 behind: still accepted, but more than 16 behind the queue tail */
+    CHECK_EQ_INT(4, rtp.queue_len);
+    CHECK_EQ_INT(101, play_seq());  /* so it is appended unsorted (reorder window is 16) */
+}
+
+static void late_check_needs_nonempty_queue(void)
+{
+    setup();
+    enable();
+    rx(100); rx(101); rx(102);
+    play_seq(); play_seq(); play_seq();
+    CHECK_EQ_INT(0, rtp.queue_len);
+    CHECK(rx(90));  /* empty queue: no lateness test */
+    CHECK_EQ_INT(1, rtp.queue_len);
+}
+
+static void queue_full_drops(void)
+{
+    setup();
+    enable();
+    rtp_set_jitter_depth(&rtp, 2);
+    rtp_set_jitter_start(&rtp, 1);
+    CHECK(rx(1));
+    CHECK(rx(2));
+    CHECK(!rx(3));
+    CHECK_EQ_INT(2, rtp.queue_len);
+    CHECK_EQ_INT(1, play_seq());
+    CHECK(rx(3));  /* room again after the pop */
+    CHECK_EQ_INT(2, play_seq());
+    CHECK_EQ_INT(3, play_seq());
+}
+
+static void pool_never_leaks(void)
+{
+    setup();
+    enable();
+    rtp_set_jitter_depth(&rtp, 16);
+    rtp_set_jitter_start(&rtp, 2);
+    uint16_t seq = 1;
+    for (int round = 0; round < 200; ++round) {
+        rx(seq++);
+        rx(seq++);
+        if (play_seq() < 0)
+            continue;
+    }
+    for (int i = 0; i < 40; ++i)
+        play_seq();
+    int used = 0;
+    for (int i = 0; i < RTP_SLOTS; ++i)
+        used += rtp.pool[i].in_use;
+    CHECK(used <= RTP_JITTER_DEPTH_MAX);
+    rtp_disable(&rtp);
+    used = 0;
+    for (int i = 0; i < RTP_SLOTS; ++i)
+        used += rtp.pool[i].in_use;
+    CHECK_EQ_INT(0, used);
+}
+
+static void tx_double_buffer(void)
+{
+    setup();
+    enable();
+    uint8_t *a = rtp_tx_acquire(&rtp);
+    CHECK(a != NULL);
+    rtp_send(&rtp);  /* nothing ready yet */
+    CHECK_EQ_INT(0, fk.sends);
+    uint8_t *b = rtp_tx_acquire(&rtp);
+    CHECK(b != NULL && b != a);
+    make_pkt(a, 100, 1, 0, 0, 20);
+    rtp_send(&rtp);
+    CHECK_EQ_INT(1, fk.sends);
+    rtp_send(&rtp);  /* consumed: no resend */
+    CHECK_EQ_INT(1, fk.sends);
+    CHECK(rtp_tx_acquire(&rtp) == a);
+}
+
+/* Fill a frame the way the audio engine does and send it through the pipeline. */
+static void send_audio(uint8_t pt, uint8_t flags, uint16_t samples, uint16_t seq)
+{
+    uint8_t *t = rtp_tx_acquire(&rtp);
+    make_pkt(t, pt, seq, flags, 0, RTP_PKT_MAX);
+    memset(&t[16], 0xAA, RTP_PKT_MAX - 16);
+    t[14] = (uint8_t)samples;
+    t[15] = (uint8_t)(samples >> 8);
+    t[0] = 0;
+    rtp_tx_acquire(&rtp);
+    rtp_send(&rtp);
+}
+
+static void tx_header_and_lengths(void)
+{
+    setup();
+    env.mode = 2;
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    enable();
+    fk.sends = 0;
+
+    send_audio(102, 0, 80, 7);  /* L16MB mono 80 samples */
+    CHECK_EQ_INT(1, fk.sends);
+    CHECK_EQ_INT(12 + 164, fk.sent_len);
+    CHECK_EQ_INT(0x80, fk.sent[0]);
+    CHECK_EQ_INT(102, fk.sent[1]);
+    CHECK_EQ_INT(0, fk.sent[2]);
+    CHECK_EQ_INT(7, fk.sent[3]);
+    CHECK_EQ_INT(0x12, fk.sent[8]);
+    CHECK_EQ_INT(0x34, fk.sent[9]);
+    CHECK_EQ_INT(0x56, fk.sent[10]);
+    CHECK_EQ_INT(0x78, fk.sent[11]);
+    CHECK_EQ_INT(80, fk.sent[7]);  /* timestamp includes the current frame */
+    CHECK_EQ_INT(0, fk.sent[4] | fk.sent[5] | fk.sent[6]);
+    CHECK_EQ_INT(13001, fk.sent_port);
+
+    send_audio(102, 0, 80, 8);
+    CHECK_EQ_INT(160, fk.sent[7]);
+    send_audio(102, 0, 100, 9);
+    CHECK_EQ_INT(260 & 0xff, fk.sent[7]);
+    CHECK_EQ_INT(1, fk.sent[6]);
+
+    send_audio(102, RTP_FLAG_STEREO, 80, 10);  /* 2 channels */
+    CHECK_EQ_INT(12 + 4 + 320, fk.sent_len);
+    send_audio(105, 0, 80, 11);
+    CHECK_EQ_INT(12 + 164, fk.sent_len);
+
+    send_audio(101, 0, 80, 12);  /* 12 bit: 1.5 bytes/sample */
+    CHECK_EQ_INT(12 + 4 + 120, fk.sent_len);
+    send_audio(104, RTP_FLAG_STEREO, 80, 13);
+    CHECK_EQ_INT(12 + 4 + 240, fk.sent_len);
+
+    send_audio(8, 0, 160, 14);   /* A-law, 8 bit */
+    CHECK_EQ_INT(12 + 164, fk.sent_len);
+    send_audio(100, RTP_FLAG_STEREO, 40, 15);
+    CHECK_EQ_INT(12 + 4 + 80, fk.sent_len);
+    send_audio(103, 0, 100, 16);  /* 103 is an 8 bit class */
+    CHECK_EQ_INT(12 + 104, fk.sent_len);
+
+    send_audio(112, 0, 80, 17);   /* 4 bit */
+    CHECK_EQ_INT(12 + 40 + 8, fk.sent_len);
+    send_audio(113, RTP_FLAG_STEREO, 80, 18);
+    CHECK_EQ_INT(12 + 80 + 12, fk.sent_len);
+}
+
+static void tx_oversize_dropped(void)
+{
+    setup();
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    enable();
+    int before = fk.sends;
+    send_audio(102, 0, 200, 1);  /* 404 bytes of data cannot fit */
+    CHECK_EQ_INT(before, fk.sends);
+    send_audio(100, 0, 321, 2);  /* 12 + 325 = 337 bytes */
+    CHECK_EQ_INT(before, fk.sends);
+    send_audio(100, 0, 320, 3);  /* exactly 336 bytes fits */
+    CHECK_EQ_INT(before + 1, fk.sends);
+    CHECK_EQ_INT(RTP_PKT_MAX, fk.sent_len);
+}
+
+static void tx_flags_control_panel(void)
+{
+    setup();
+    env.control_panel = true;
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    enable();
+    send_audio(100, 0, 80, 1);
+    CHECK_EQ_INT(0, fk.sent[13]);
+    env.ptt_state = 1;
+    send_audio(100, 0, 80, 2);
+    CHECK_EQ_INT(RTP_FLAG_PTT, fk.sent[13]);
+    env.alt_ptt = true;
+    send_audio(100, RTP_FLAG_STEREO, 40, 3);
+    CHECK_EQ_INT(RTP_FLAG_STEREO | RTP_FLAG_PTT | RTP_FLAG_PTT_ALT, fk.sent[13]);
+    env.ptt_state = 0;
+    send_audio(100, 0, 80, 4);
+    CHECK_EQ_INT(0, fk.sent[13]);
+
+    env.control_panel = false;  /* the radio never sets PTT flags */
+    env.ptt_state = 1;
+    send_audio(100, 0, 80, 5);
+    CHECK_EQ_INT(0, fk.sent[13]);
+}
+
+static void tx_inhibit_and_closed(void)
+{
+    setup();
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    enable();
+    env.tx_inhibit = true;
+    send_audio(100, 0, 80, 1);
+    CHECK_EQ_INT(0, fk.sends);
+    env.tx_inhibit = false;
+    send_audio(100, 0, 80, 2);  /* the inhibited frame is gone, not retried */
+    CHECK_EQ_INT(1, fk.sends);
+    CHECK_EQ_INT(2, fk.sent[3]);
+}
+
+static void tx_throttle_panel(void)
+{
+    setup();
+    env.control_panel = true;
+    env.tx_mode = RTP_TX_NORMAL;
+    env.log_ptt = true;
+    enable();
+    fk.logs[0] = 0;
+
+    send_audio(100, 0, 80, 1);   /* PTT off: first frame goes out */
+    CHECK_EQ_INT(1, fk.sends);
+    CHECK_EQ_STR("rtp: control panel keep-alive, PTT off\n", fk.logs);
+    CHECK_EQ_INT(10, rtp.hold);
+    for (uint16_t s = 2; s < 6; ++s)
+        send_audio(100, 0, 80, s);
+    CHECK_EQ_INT(1, fk.sends);   /* the following frames are held back */
+    for (int i = 0; i < 10; ++i)
+        rtp_hold_tick(&rtp);
+    CHECK_EQ_INT(0, rtp.hold);
+    rtp_hold_tick(&rtp);
+    CHECK_EQ_INT(0, rtp.hold);
+    send_audio(100, 0, 80, 6);
+    CHECK_EQ_INT(2, fk.sends);
+
+    env.ptt_state = 1;           /* keyed: every frame */
+    send_audio(100, 0, 80, 7);
+    send_audio(100, 0, 80, 8);
+    CHECK_EQ_INT(4, fk.sends);
+
+    env.ptt_state = 0;
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    rtp.hold = 5;
+    send_audio(100, 0, 80, 9);   /* continuous: never throttled */
+    CHECK_EQ_INT(5, fk.sends);
+}
+
+static void tx_throttle_radio(void)
+{
+    setup();
+    env.control_panel = false;
+    env.tx_mode = RTP_TX_NORMAL;
+    enable();
+
+    send_audio(100, 0, 80, 1);   /* radio receiving: every frame */
+    send_audio(100, 0, 80, 2);
+    CHECK_EQ_INT(2, fk.sends);
+
+    env.ptt_state = 1;           /* radio transmitting: keep-alive only */
+    send_audio(100, 0, 80, 3);
+    CHECK_EQ_INT(3, fk.sends);
+    send_audio(100, 0, 80, 4);
+    CHECK_EQ_INT(3, fk.sends);
+    env.ptt_state = 0;
+    send_audio(100, 0, 80, 5);   /* the hold counter does not block unthrottled frames */
+    CHECK_EQ_INT(4, fk.sends);
+
+    env.tx_mode = RTP_TX_SQUELCH;
+    rtp.hold = 0;
+    env.rx_silent = false;
+    send_audio(100, 0, 80, 6);
+    send_audio(100, 0, 80, 7);
+    CHECK_EQ_INT(6, fk.sends);
+    env.rx_silent = true;
+    send_audio(100, 0, 80, 8);   /* silent: one keep-alive, then held */
+    send_audio(100, 0, 80, 9);
+    CHECK_EQ_INT(7, fk.sends);
+
+    env.mode = RTP_MODE_NONE;    /* mode 0 is never throttled */
+    send_audio(100, 0, 80, 10);
+    send_audio(100, 0, 80, 11);
+    CHECK_EQ_INT(9, fk.sends);
+}
+
+static void tx_audio_only_mode_blanks_audio(void)
+{
+    setup();
+    env.mode = RTP_MODE_AUDIO_ONLY;
+    env.tx_mode = RTP_TX_NORMAL;
+    enable();
+
+    send_audio(102, 0, 8, 1);     /* PCM16: zeros after the frame header */
+    CHECK_EQ_INT(12 + 20, fk.sent_len);
+    CHECK_EQ_INT(0, fk.sent[16]);
+    CHECK_EQ_INT(0, fk.sent[31]);
+    rtp.hold = 0;
+    send_audio(100, 0, 8, 2);     /* 8 bit: A-law silence */
+    CHECK_EQ_INT(0x55, fk.sent[16]);
+    CHECK_EQ_INT(0x55, fk.sent[23]);
+    rtp.hold = 0;
+    send_audio(101, 0, 8, 3);     /* 12 bit is sent as produced */
+    CHECK_EQ_INT(0xAA, fk.sent[16]);
+    rtp.hold = 0;
+    send_audio(112, 0, 8, 4);
+    CHECK_EQ_INT(0xAA, fk.sent[16]);
+
+    env.tx_mode = RTP_TX_CONTINUOUS;  /* continuous: the real audio passes */
+    send_audio(102, 0, 8, 5);
+    CHECK_EQ_INT(0xAA, fk.sent[16]);
+}
+
+/* A sample count whose 16-bit body length wraps below the 4 byte frame header made the silence fill
+ * underflow. v2.95 sends the short datagram; so do we, without a crash. */
+static void tx_audio_only_wrapped_length(void)
+{
+    setup();
+    env.mode = RTP_MODE_AUDIO_ONLY;
+    env.tx_mode = RTP_TX_NORMAL;
+    enable();
+    send_audio(100, 0, 0xFFFE, 1);   /* 8 bit class: n2 = (0xFFFE + 4) mod 65536 = 2 */
+    CHECK_EQ_INT(12 + 2, fk.sent_len);
+    send_audio(102, 0, 0xFFFF, 2);   /* 16 bit class: n2 = 2 * 0xFFFF + 4 mod 65536 = 2 */
+    CHECK_EQ_INT(1, fk.sends);       /* throttled: only one keep-alive frame per hold period */
+}
+
+static void tx_debug_log_every_64(void)
+{
+    setup();
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    env.log_packets = true;
+    enable();
+    fk.logs[0] = 0;
+    send_audio(100, 0, 8, 64);
+    CHECK_EQ_STR("rtp: packet sent\n", fk.logs);
+    fk.logs[0] = 0;
+    send_audio(100, 0, 8, 65);
+    CHECK_EQ_STR("", fk.logs);
+}
+
+static void enable_resets_tx_state(void)
+{
+    setup();
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    enable();
+    send_audio(100, 0, 80, 1);
+    send_audio(100, 0, 80, 2);
+    CHECK_EQ_INT(160, fk.sent[7]);
+    rtp_tx_acquire(&rtp);  /* leaves a ready frame behind */
+    enable();
+    send_audio(100, 0, 80, 3);
+    CHECK_EQ_INT(80, fk.sent[7]);  /* timestamp restarted */
+    CHECK_EQ_INT(3, fk.sent[3]);
+}
+
+/* ---- the audio interrupt (rtp_playout_next, rtp_tx_acquire) against the main loop ---- */
+
+static int tick_played = -2;
+static uint8_t *tick_buffer;
+
+static void tick_play(void)
+{
+    struct rtp_frame f;
+    tick_played = rtp_playout_next(&rtp, &f) ? (f.data[2] << 8) | f.data[3] : -1;
+}
+
+static void tick_acquire_b2(void)
+{
+    tick_buffer = rtp_tx_acquire(&rtp);
+    CHECK(tick_buffer != NULL);
+    make_pkt(tick_buffer, 100, 0xb2, 0, 0, RTP_PKT_MAX);
+    memset(&tick_buffer[16], 0xb2, RTP_PKT_MAX - 16);
+    tick_buffer[14] = 80;
+    tick_buffer[15] = 0;
+}
+
+/* An audio tick while rtp_send pops the played frame runs after the pop: every frame plays once, in order. Without the lock the
+ * queue shift can be caught half way, so the tick replays the played frame and the next one is dropped. */
+static void lock_tick_during_pop_plays_each_frame_once(void)
+{
+    struct rtp_frame f;
+
+    setup();
+    enable();
+    for (uint16_t s = 1; s <= 4; ++s)    /* jitter depth 4 */
+        CHECK(rx(s));
+    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(1, f.data[3]);
+    tick_played = -2;
+    fk.tick_on_lock = tick_play;
+    const int locks = fk.locks;
+    rtp_send(&rtp);
+    CHECK(fk.locks > locks);
+    CHECK_EQ_INT(0, fk.lock_depth);
+    CHECK_EQ_INT(2, tick_played);         /* ran after the pop: frame 1 is not replayed */
+    CHECK_EQ_INT(2, play_seq());          /* still the playout frame until rtp_send pops it */
+    CHECK_EQ_INT(3, play_seq());          /* nothing skipped */
+    CHECK_EQ_INT(4, play_seq());
+}
+
+/* A tick while a datagram is queued runs after the insert. */
+static void lock_tick_during_insert_runs_after_it(void)
+{
+    setup();
+    enable();
+    CHECK(rx(1));
+    CHECK(rx(2));
+    CHECK(rx(3));
+    tick_played = -2;
+    fk.tick_on_lock = tick_play;
+    CHECK(rx(4));
+    CHECK_EQ_INT(0, fk.lock_depth);
+    CHECK_EQ_INT(1, tick_played);
+    CHECK_EQ_INT(1, play_seq());          /* repeated until rtp_send pops it */
+    CHECK_EQ_INT(2, play_seq());
+    CHECK_EQ_INT(3, play_seq());
+    CHECK_EQ_INT(4, play_seq());
+}
+
+/* The tick swaps buffers while rtp_send takes the ready one: it runs after the take, so the ready frame is sent, not lost. */
+static void lock_tick_during_tx_take_keeps_the_ready_frame(void)
+{
+    setup();
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    enable();
+    uint8_t *t = rtp_tx_acquire(&rtp);
+    make_pkt(t, 100, 0xa0, 0, 0, RTP_PKT_MAX);
+    memset(&t[16], 0xa0, RTP_PKT_MAX - 16);
+    t[14] = 80;
+    t[15] = 0;
+    (void)rtp_tx_acquire(&rtp);           /* A0 ready, the other buffer being filled */
+    fk.tick_on_lock = tick_acquire_b2;
+    fk.sends = 0;
+    rtp_send(&rtp);
+    CHECK_EQ_INT(1, fk.sends);
+    CHECK_EQ_INT(0xa0, fk.sent[16]);
+}
+
+/* The main loop is a whole frame late and the tick comes while A0 is on its way out: it must not get A0's buffer to refill.
+ * It refills the current buffer instead (that finished frame is dropped); the frame sent is A0, and the next one is B2. The
+ * firmware swaps anyway, so the datagram on the wire carries the new frame's bytes. */
+static void lock_tick_during_udp_send_does_not_refill_the_frame_in_flight(void)
+{
+    setup();
+    env.tx_mode = RTP_TX_CONTINUOUS;
+    enable();
+    uint8_t *a0 = rtp_tx_acquire(&rtp);
+    make_pkt(a0, 100, 0xa0, 0, 0, RTP_PKT_MAX);
+    memset(&a0[16], 0xa0, RTP_PKT_MAX - 16);
+    a0[14] = 80;
+    a0[15] = 0;
+    uint8_t *a1 = rtp_tx_acquire(&rtp);   /* A0 ready, A1 being filled */
+    memset(a1, 0xa1, RTP_PKT_MAX);
+    fk.tick_in_send = tick_acquire_b2;
+    fk.sends = 0;
+    rtp_send(&rtp);
+    CHECK_EQ_INT(1, fk.sends);
+    CHECK_EQ_INT(0xa0, fk.sent[16]);      /* A0 intact on the wire */
+    CHECK(tick_buffer == a1);             /* the tick refilled A1's buffer, not A0's */
+    (void)rtp_tx_acquire(&rtp);           /* next tick: B2 ready */
+    rtp_send(&rtp);
+    CHECK_EQ_INT(2, fk.sends);
+    CHECK_EQ_INT(0xb2, fk.sent[16]);
+    CHECK_EQ_INT(0, fk.lock_depth);
+}
+
+int main(void)
+{
+    RUN(defaults_and_setters);
+    RUN(lock_tick_during_pop_plays_each_frame_once);
+    RUN(lock_tick_during_insert_runs_after_it);
+    RUN(lock_tick_during_tx_take_keeps_the_ready_frame);
+    RUN(lock_tick_during_udp_send_does_not_refill_the_frame_in_flight);
+    RUN(enable_disable);
+    RUN(enable_failure);
+    RUN(rx_filters);
+    RUN(rx_payload_types);
+    RUN(rx_side_effects);
+    RUN(rx_log_every_64);
+    RUN(rx_ptt_mapping);
+    RUN(ssrc_tracking);
+    RUN(playout_prebuffers);
+    RUN(playout_repeats_without_send);
+    RUN(reorder_and_duplicates);
+    RUN(sequence_wraparound);
+    RUN(late_frames_dropped);
+    RUN(late_check_needs_nonempty_queue);
+    RUN(queue_full_drops);
+    RUN(pool_never_leaks);
+    RUN(tx_double_buffer);
+    RUN(tx_header_and_lengths);
+    RUN(tx_oversize_dropped);
+    RUN(tx_flags_control_panel);
+    RUN(tx_inhibit_and_closed);
+    RUN(tx_throttle_panel);
+    RUN(tx_throttle_radio);
+    RUN(tx_audio_only_mode_blanks_audio);
+    RUN(tx_debug_log_every_64);
+    RUN(tx_audio_only_wrapped_length);
+    RUN(enable_resets_tx_state);
+    return test_report("rtp");
+}

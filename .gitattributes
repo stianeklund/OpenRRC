@@ -1,0 +1,7 @@
+# Shell scripts run under WSL/Linux sh: a CRLF checkout breaks them.
+*.sh text eol=lf
+# Everything in the index is LF; keep the checkout LF too so Windows-side editors cannot
+# silently rewrite whole files with CRLF (a 2026-12-15 session did that to 131 files).
+* text=auto eol=lf
+# Golden pages are exact bytes (CR LF included): no end-of-line conversion.
+test/golden/** -text

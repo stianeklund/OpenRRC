@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* OpenRRC's own options: settings that v2.95 does not have. They live in a record of their own in a serial-flash sector
+ * that neither v2.95 nor Setup Manager uses, so the vendor settings image, its file format and its migration stay
+ * untouched. A missing or damaged record gives the defaults, which keep the v2.95 behaviour.
+ *
+ * Record (little endian): "ORRC", version, payload length, payload, CRC-16/XMODEM over everything before it.
+ * Payload v1: [0] program mode 20 CAT filter and pass-through bits (radio/modes_d.h, enum modes_d_ts590_pass).
+ * A newer, longer payload is accepted: the bytes this version knows are read and the rest ignored. */
+#ifndef RRC_SETTINGS_OPENRRC_OPTIONS_H
+#define RRC_SETTINGS_OPENRRC_OPTIONS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "settings/settings_store.h"
+
+enum {
+    OPENRRC_OPTIONS_FLASH_ADDR = 0x118000,   /* first sector of the unused gap 0x118000-0x15ffff */
+    OPENRRC_OPTIONS_VERSION = 1,
+    OPENRRC_OPTIONS_HEADER = 6,              /* magic, version, payload length */
+    OPENRRC_OPTIONS_PAYLOAD = 1,             /* payload bytes this version writes */
+    OPENRRC_OPTIONS_RECORD_MAX = 64          /* longest record read back */
+};
+
+struct openrrc_options {
+    uint8_t ts590_pass;   /* program mode 20; 0 = unchanged CAT; mode 18 ignores it */
+};
+
+void openrrc_options_defaults(struct openrrc_options *o);
+
+/* The record for `o`; returns its length, 0 if `cap` is too small. */
+size_t openrrc_options_encode(const struct openrrc_options *o, uint8_t *out, size_t cap);
+
+/* Fills `o` from a record. false (and the defaults) for a bad magic, length or CRC. */
+bool openrrc_options_decode(struct openrrc_options *o, const uint8_t *rec, size_t len);
+
+/* Reads the record from flash. false: no valid record, `o` holds the defaults. */
+bool openrrc_options_load(struct openrrc_options *o, const struct settings_flash_hal *flash);
+
+/* Erases the sector and writes the record (protection lifted around the write). A record that flash already holds is not
+ * written again. false: the write failed, for example with the read-only flash build. */
+bool openrrc_options_save(const struct openrrc_options *o, const struct settings_flash_hal *flash);
+
+#endif

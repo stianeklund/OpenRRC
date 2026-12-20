@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Console wiring: runs the actions of the debug menu (console_menu.h) against the application and the platform
+ * The port supplies only the byte I/O of the console UART. */
+#ifndef RRC_APP_CONSOLE_ACTIONS_H
+#define RRC_APP_CONSOLE_ACTIONS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "app/audio_platform.h"
+#include "app/console_menu.h"
+
+enum {
+    CONSOLE_ACTIONS_WDT_DIALOG_MS = 900000,   /* watchdog around the blocking dialogs (menu rows codec 7 and 8) */
+    CONSOLE_ACTIONS_PROMPT_MAX = 40,          /* longest answer to a sys menu prompt (a host name fits the 33 bytes of the STUN client) */
+    CONSOLE_ACTIONS_DNS_WAIT_POLLS = 1500,    /* 10 ms polls until a console DNS query is given up (15 s, the resolver's own schedule) */
+    CONSOLE_ACTIONS_WDT_DEFAULTS_MS = 60000   /* watchdog around the "set defaults" dialogs (0xea60) */
+};
+
+struct app;
+
+struct console_io {
+    void *ctx;
+    int (*read_key)(void *ctx);                                   /* next received byte or -1 */
+    void (*write)(void *ctx, const uint8_t *data, size_t len);    /* raw bytes: line ends are already CR LF */
+    void (*flush_input)(void *ctx);                               /* may be NULL */
+    /* Text of the sys menu key 0 (memory map) and of the root key v (system report); either may be NULL. Plain text (LF is
+     * expanded by the caller); returns the length written, 0 when it does not fit. */
+    size_t (*memory_report)(void *ctx, char *out, size_t cap);
+    size_t (*system_report)(void *ctx, char *out, size_t cap);
+    /* One pass of the main loop (app_poll): what the console's key waits run while no key is there, so a console on
+     * Telnet or the USB HID terminal is fed and its output flushed. May be NULL: the wait then only idles and feeds the
+     * watchdog. */
+    void (*main_poll)(void *ctx);
+    const char *build;   /* OpenRRC build ID for the root page; may be NULL */
+};
+
+struct console_actions {
+    struct console_menu menu;
+    struct app *app;
+    struct audio_platform *audio;
+    struct console_io io;
+    bool attached;                /* console input and output live (setting uart0Mode == 0) */
+    uint8_t last_notice;          /* last SIP status the debug line printed */
+    unsigned dns_wait_polls;      /* sys menu '7': polls left until the answer is given up, 0 = no query pending */
+    char dns_host[CONSOLE_ACTIONS_PROMPT_MAX + 1];
+    bool panel_radio_pin;         /* radio menu '1' toggle state */
+    uint8_t keyer_test_seq;       /* radio menu '2' ASCII sequence counter */
+    bool waiting;                 /* a prompt is waiting for a key (wait_key) */
+    uint8_t audio_mode;           /* audio menu path last chosen (0 idle .. 3 rtp), 0xff = none yet */
+};
+
+void console_actions_init(struct console_actions *c, struct app *app, struct audio_platform *audio,
+                          const struct console_io *io);
+
+/* (Re)evaluates whether the console owns UART0. */
+void console_actions_attach(struct console_actions *c);
+void console_actions_set_attached(struct console_actions *c, bool attached);
+
+/* Scheduler slot "console", every 10 ms: one key, or none. */
+void console_actions_poll(struct console_actions *c);
+
+/* Scheduler slot "SIP audio indications" (10 ms step 4): the pending SIP notice becomes a tone or stops the tone; silent while
+ * "Disable audio tones" is set or the SIP menu of the console owns the notices. */
+void console_actions_sip_audio_notice(struct console_actions *c);
+
+/* System log sink (platform_hal log): `text` with LF as CR LF; nothing while detached. */
+void console_actions_log(struct console_actions *c, const char *text);
+void console_actions_print(struct console_actions *c, const char *text);   /* raw: no line end is added */
+
+#endif

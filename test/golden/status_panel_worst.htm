@@ -1,0 +1,55 @@
+HTTP/1.0 200 OK
+Content-Type: text/html
+Expires: -1
+Cache-Control: no-cache, must-revalidate
+Pragma: no-cache
+
+<html>
+<head>
+<link rel="stylesheet" type="text/css" href="main.css?v=16">
+<script src="utils.js?v=16"></script>
+<title>System status</title><meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<main class="overview status"><h1>System status</h1><p class="desc">The link to the other unit, its calls and diagnostics.</p>
+<div class="sum"><section><div class="k">Radio connection</div><b class="dot ok">Connected</b><span>255.255.255.255</span></section><section><div class="k">Audio link</div><b class="dot bad">Stalled</b><span>RTP &#183; 30</span></section><section><div class="k">Control link</div><b class="dot ok">Operational</b><span>UDP &#183; 255</span></section></div>
+<h2 class="lbl">Connection &amp; calls</h2><div class="panels"><section><h2>Connection</h2><table>
+<tr><td>Active profile</td><td>&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;</td></tr>
+<tr><td>Connected for</td><td>49710d 06h</td></tr>
+</table><form method="GET" action="status.htm"><input type="submit" name="P" value="Disconnect" class="b2"></form></section><section><h2>Call history</h2><table>
+<tr><td>Calls since restart</td><td>65535 or more</td></tr>
+<tr><td>Last call ended</td><td>Ended, 49710d 06h ago</td></tr>
+<tr><td>Last link error</td><td>Unknown code (255)</td></tr>
+</table></section></div>
+<h2 class="lbl">Diagnostics</h2><div class="acc pair"><div class="col"><details open><summary>Signalling &amp; audio</summary><table>
+<tr><td>SIP session</td><td>Connected</td></tr>
+<tr><td>SIP send timeout</td><td>-2147483648</td></tr>
+<tr><td>Receive jitter buffer</td><td>-2147483648</td></tr>
+<tr><td>Receive jitter delay</td><td>-2147483648</td></tr>
+<tr><td>Audio packet size in use</td><td>255</td></tr>
+<tr><td>Audio quality in use</td><td>&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;</td></tr>
+</table></details>
+<details open><summary>Network</summary><table>
+<tr><td>Public IP address</td><td>&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;</td></tr>
+<tr><td>NAT type</td><td>&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;</td></tr>
+<tr><td>Peer MAC address</td><td>91:b2:c3:d4:e5:f6</td></tr>
+<tr><td>DNS lookup</td><td>&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;a&#60;&#62;&#38;&#34;&#39;&#233;&#255;</td></tr>
+<tr><td>Common network settings</td><td>Yes</td></tr>
+</table></details></div>
+<div class="col"><details open><summary>Network ports</summary><table class="ports"><tr><th scope="col">Protocol</th><th scope="col">Local</th><th scope="col">Peer</th><th scope="col">External</th></tr>
+<tr><td>SIP</td><td class="m">-2147483648</td><td class="m">-2147483648</td><td class="m">-2147483648</td></tr>
+<tr><td>Audio</td><td class="m">-2147483648</td><td class="m">-2147483648</td><td class="m">-2147483648</td></tr>
+<tr><td>Command</td><td class="m">-2147483648</td><td class="m">-2147483648</td><td class="m">-2147483648</td></tr>
+</table></details>
+<details open><summary>Physical I/O</summary><table>
+<tr><td>P5.4</td><td>On</td></tr>
+<tr><td>Input 0</td><td>High</td></tr>
+<tr><td>Input 1</td><td>Low</td></tr>
+<tr><td>Input 2</td><td>High</td></tr>
+<tr><td>Output 0</td><td>Low</td></tr>
+<tr><td>Output 1</td><td>High</td></tr>
+<tr><td>Output 2</td><td>Low</td></tr>
+</table></details></div></div>
+</main>
+</body>
+</html>
