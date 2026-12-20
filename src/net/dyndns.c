@@ -150,8 +150,11 @@ static bool parse_update_answer(const struct dyndns *d, char *reply)
     char *body;
 
     if (!check_http_head(d, reply, &body)) return false;
+    /* OpenRRC deviation: DynDNS2's "nochg" is successful as well as "good". */
+    while (*body == ' ' || *body == '\r' || *body == '\n') ++body;
+    if (strncmp(body, "nochg", 5) == 0 && (body[5] == '\0' || body[5] <= ' ')) return true;
     if (text_find(body, "good") == NULL) {
-        /* the provider's answer code (badauth, nohost, nochg, ...): its first word */
+        /* the provider's answer code (badauth, nohost, ...): its first word */
         char code[16];
         size_t n = 0;
 

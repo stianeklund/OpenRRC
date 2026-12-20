@@ -571,10 +571,14 @@ void web_page_help_settings(struct html_sink *out, const struct web_snapshot *sn
             break;
         case '4':
             if (!snap->is_panel) {
-                html_sink_put(out, "<p>'members.dyndns.org' needs no server names: the unit knows them. For 'Custom', give the "
-                                   "update server of your provider, which must take a dyndns2 update request, and an IP check "
-                                   "server that replies in the checkip.dyndns.org form (\"Current IP Address: ...\").</p>"
-                                   "<p>The host name, user name and password come from your DDNS provider.</p>");
+                html_sink_put(out, "<p>With 'members.dyndns.org' the unit fills in that service's servers: enter only your "
+                                   "host name, user name and password.</p>"
+                                   "<p>With 'Custom', also enter the update server of your provider and an IP check server. The "
+                                   "update server must accept a DynDNS2 update request; the IP check server must answer like "
+                                   "checkip.dyndns.org (\"Current IP Address: ...\"). A server preset fills in both servers "
+                                   "(this needs JavaScript; without it, type them in). Values already stored on the unit, for "
+                                   "example from an earlier firmware, are kept as they are.</p>"
+                                   "<p>Updates use plain HTTP: the user name and password cross the network unencrypted.</p>");
             }
             break;
         case '6':
@@ -840,6 +844,17 @@ static unsigned ddns_name_rows(struct html_sink *out, const struct web_snapshot 
     };
     char value[SETTINGS_DDNS_NAME_MAX + 1];
 
+    /* OpenRRC presets only fill the existing Custom fields, preserving the stock settings format. */
+    html_sink_put(out, "<tr><td>DDNS server preset</td><td><select id=\"ddnsPreset\" "
+                       "onchange=\"if(this.value){var p=this.value.split('|');"
+                       "document.getElementById('hostSelect').value='1';"
+                       "document.getElementById('ddnsServer').value=p[0];"
+                       "document.getElementById('ddnsCheck').value=p[1];}\">"
+                       "<option value=\"\">Choose a preset</option>"
+                       "<option value=\"ddns.remoterig.com|chkip.remoterig.com\">RemoteRig</option>"
+                       "<option value=\"dynupdate.no-ip.com|checkip.dyndns.org\">No-IP</option>"
+                       "<option value=\"api.dynu.com|checkip.dynu.com\">Dynu</option>"
+                       "</select></td></tr>");
     for (size_t i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) {
         settings_get_ddns_name(&snap->settings, ROWS[i].which, value);
         html_sink_printf(out, "<tr><td>%s</td><td><input type=\"text\" name=\"%s\" id=\"%s\" size=\"%u\" maxlength=\"%u\" value=\"",

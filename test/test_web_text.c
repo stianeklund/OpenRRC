@@ -30,6 +30,7 @@ static void test_every_setting_has_a_label(void)
         CHECK(lbl[0] != '\0');
     }
     CHECK(web_text_label(SETTING_COUNT) == NULL);
+    CHECK_EQ_STR("DDNS check interval (minutes)", web_text_label(SETTING_CHECK_INTERVAL));
     CHECK_EQ_STR("DHCP", web_text_label(SETTING_DHCP));
     CHECK_EQ_STR("Program mode", web_text_label(SETTING_MODE));
     CHECK_EQ_STR("Speed, WPM (0 or 10-40)", web_text_label(SETTING_SPEED_WPM));

@@ -6,8 +6,8 @@
 
 /* X(id, key, offset, size, kind, page, audience, variant_gated, hw_gate, lo, hi, zero_ok)
  * size: for strings and passwords the maximum characters (the slot holds size + 1 with the NUL); for number kinds the width
- * of the web input box only (storage follows the kind: one byte for BYTE, two for U16). hostNameOwn, username and passwd
- * keep 31 although their slots hold 32 characters; setup_editor.c explains the difference. */
+ * of the web input box only (storage follows the kind: one byte for BYTE, two for U16). OpenRRC allows the full 32
+ * characters in the existing DDNS account slots, unlike v2.95's 31-character web limit. */
 #define SETTINGS_FIELDS(X) \
     X(UNIT_ID, "unitID", 0x1fd, 32, SETTING_KIND_STRING, 0, SETTING_AUDIENCE_BOTH, 0, 0, 0, 0, 0) \
     X(DHCP, "Dhcp", 0x01a, 1, SETTING_KIND_BYTE, 0, SETTING_AUDIENCE_BOTH, 0, 0, 0, 0, 0) \
@@ -77,9 +77,9 @@
     X(COMMON_NETWORK, "commonNetwork", 0x4ed, 2, SETTING_KIND_BYTE, 3, SETTING_AUDIENCE_BOTH, 0, 0, 0, 0, 0) \
     X(CHECK_INTERVAL, "checkInterval", 0x154, 5, SETTING_KIND_U16, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
     X(HOST_SELECT, "hostSelect", 0x2a7, 1, SETTING_KIND_BYTE, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
-    X(HOST_NAME_OWN, "hostNameOwn", 0x198, 31, SETTING_KIND_STRING, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
-    X(USERNAME, "username", 0x1b9, 31, SETTING_KIND_STRING, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
-    X(PASSWD, "passwd", 0x1da, 31, SETTING_KIND_PASSWORD, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
+    X(HOST_NAME_OWN, "hostNameOwn", 0x198, 32, SETTING_KIND_STRING, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
+    X(USERNAME, "username", 0x1b9, 32, SETTING_KIND_STRING, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
+    X(PASSWD, "passwd", 0x1da, 32, SETTING_KIND_PASSWORD, 4, SETTING_AUDIENCE_RADIO, 0, 0, 0, 0, 0) \
     X(ENABLE, "enable", 0x246, 1, SETTING_KIND_BYTE, 5, SETTING_AUDIENCE_PANEL, 0, 0, 0, 0, 0) \
     X(SPEED_WPM, "speedWpm", 0x247, 2, SETTING_KIND_BYTE, 5, SETTING_AUDIENCE_PANEL, 0, -4, 10, 40, 1) \
     X(IAMBIC, "iambic", 0x248, 1, SETTING_KIND_BYTE, 5, SETTING_AUDIENCE_PANEL, 0, 0, 0, 0, 0) \

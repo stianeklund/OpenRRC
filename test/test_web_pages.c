@@ -416,12 +416,20 @@ static void test_ddns_page_has_server_rows(void)
     struct web_snapshot *snap = make_snapshot(false);
     CHECK_EQ_INT(SETTINGS_OK, settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_SERVER, "update.example.net"));
     CHECK_EQ_INT(SETTINGS_OK, settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_CHECK, "ip.example.net"));
+    CHECK(settings_set_string(&snap->settings, SETTING_HOST_NAME_OWN, "0123456789abcdefghijklmnopqrstuv"));
     struct html_sink s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P4"));
     CHECK(!s.overflow);
+    CHECK(strstr(page, "name=\"hostNameOwn\" id=\"hostNameOwn\" size=\"34\" maxlength=\"32\" "
+                       "value=\"0123456789abcdefghijklmnopqrstuv\"") != NULL);
     CHECK(strstr(page, "<td>DDNS update server</td><td><input type=\"text\" name=\"ddnsServer\" id=\"ddnsServer\" size=\"34\" "
                        "maxlength=\"32\" value=\"update.example.net\">") != NULL);
     CHECK(strstr(page, "name=\"ddnsCheck\"") != NULL && strstr(page, "value=\"ip.example.net\"") != NULL);
+    CHECK(strstr(page, "id=\"ddnsPreset\"") != NULL);
+    CHECK(strstr(page, "ddns.remoterig.com|chkip.remoterig.com") != NULL);
+    CHECK(strstr(page, "dynupdate.no-ip.com|checkip.dyndns.org") != NULL);
+    CHECK(strstr(page, "api.dynu.com|checkip.dynu.com") != NULL);
+    CHECK(strstr(page, "getElementById('hostSelect').value='1'") != NULL);
     s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P0"));
     CHECK(strstr(page, "ddnsServer") == NULL);            /* page 4 only */
@@ -592,6 +600,9 @@ static void test_help_pages(void)
     s = begin();
     web_page_help_settings(&s, snap, "P4");
     CHECK(strstr(page, "'Custom'") != NULL && strstr(page, "remoterig") == NULL);
+    CHECK(strstr(page, "enter only your host name, user name and password") != NULL);
+    CHECK(strstr(page, "A server preset fills in both servers") != NULL);
+    CHECK(strstr(page, "cross the network unencrypted") != NULL);
     snap->is_panel = true;
     s = begin();
     web_page_help_settings(&s, snap, "P4");

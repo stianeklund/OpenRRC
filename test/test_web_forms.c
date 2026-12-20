@@ -100,6 +100,27 @@ static void test_apply_kinds(void)
     CHECK_EQ_INT(WEB_FORM_CHANGED, web_form_apply_field(&e, "unitID", "Hello", &st));
 }
 
+/* Saving page 4 must preserve all 32 characters already stored by the serial editor. */
+static void test_ddns_account_lengths(void)
+{
+    static const char value[] = "0123456789abcdefghijklmnopqrstuv";
+    static const char too_long[] = "0123456789abcdefghijklmnopqrstuvw";
+    static const struct { const char *key; enum settings_id id; } fields[] = {
+        {"hostNameOwn", SETTING_HOST_NAME_OWN}, {"username", SETTING_USERNAME}, {"passwd", SETTING_PASSWD},
+    };
+    struct web_form_env e = make_env(HTTP_AUTH_PRIMARY);
+    enum settings_status st = SETTINGS_OK;
+    memset(&g_settings, 0, sizeof g_settings);
+    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+        CHECK_EQ_INT(WEB_FORM_CHANGED, web_form_apply_field(&e, fields[i].key, value, &st));
+        CHECK_EQ_STR(value, settings_get_string(&g_settings, fields[i].id));
+        CHECK_EQ_INT(WEB_FORM_UNCHANGED, web_form_apply_field(&e, fields[i].key, value, &st));
+        CHECK_EQ_INT(WEB_FORM_REJECTED, web_form_apply_field(&e, fields[i].key, too_long, &st));
+        CHECK_EQ_INT(SETTINGS_ERR_LENGTH, st);
+        CHECK_EQ_STR(value, settings_get_string(&g_settings, fields[i].id));
+    }
+}
+
 /* OpenRRC addition: the DDNS server names from settings page 4. */
 static void test_ddns_server_fields(void)
 {
@@ -416,6 +437,7 @@ int main(void)
     RUN(test_decode_pair);
     RUN(test_apply_kinds);
     RUN(test_port_placeholder_ignored);
+    RUN(test_ddns_account_lengths);
     RUN(test_ddns_server_fields);
     RUN(test_action_toggles);
     RUN(test_account_fields_follow_login_level);

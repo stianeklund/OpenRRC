@@ -107,9 +107,8 @@ static const struct row rows[] = {
     {NULL, "DDNS service (0-2)     ", SETTING_OFFSET_HOST_SELECT, ROW_DDNS_HOST, 1, 0, 0, 0, NULL},
     {NULL, "DDNS host name         ", settings_off_ddns_server, ROW_STRING, 32, 0, 0, 0, NULL},
     {NULL, "IP check host          ", settings_off_ddns_check, ROW_STRING, 32, 0, 0, 0, NULL},
-    /* The three DDNS account strings sit in 33-byte slots and take 32 characters here. The setup table (settings_table.h)
-     * gives them 31, which the web form, import and export use: a 32-character value typed here works for DynDNS, but
-     * the web page shows 31 characters and saving that page drops the last one. */
+    /* The three DDNS account strings sit in 33-byte slots and take 32 characters.
+     * OpenRRC's web form and import/export also accept 32, unlike the v2.95 setup table's limit of 31. */
     {NULL, "Own host name          ", SETTING_OFFSET_HOST_NAME_OWN, ROW_STRING, 32, 0, 0, 0, NULL},
     {NULL, "User name              ", SETTING_OFFSET_USERNAME, ROW_STRING, 32, 0, 0, 0, NULL},
     {NULL, "Password               ", SETTING_OFFSET_PASSWD, ROW_STRING, 32, 0, 0, 0, NULL},

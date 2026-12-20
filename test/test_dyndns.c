@@ -59,10 +59,13 @@ static void test_parse_check_answer_missing_marker(void)
     CHECK(!dyndns_parse_check_answer(reply, &ip));
 }
 
-static void test_parse_update_answer_good_only(void)
+static void test_parse_update_answer(void)
 {
     CHECK(dyndns_parse_update_answer("HTTP/1.0 200 OK\r\n\r\ngood 203.0.113.7"));
-    CHECK(!dyndns_parse_update_answer("HTTP/1.0 200 OK\r\n\r\nnochg 203.0.113.7"));
+    CHECK(dyndns_parse_update_answer("HTTP/1.0 200 OK\r\n\r\nnochg 203.0.113.7"));
+    CHECK(dyndns_parse_update_answer("HTTP/1.0 200 OK\r\n\r\n nochg\r\n"));
+    CHECK(!dyndns_parse_update_answer("HTTP/1.0 200 OK\r\n\r\nnochgfoo"));
+    CHECK(!dyndns_parse_update_answer("HTTP/1.0 200 OK\r\n\r\nbadauth"));
     CHECK(!dyndns_parse_update_answer("not even http"));
 }
 
@@ -351,6 +354,9 @@ static void test_update_results_are_reported(void)
     run_update(&nf, &d, 0, "HTTP/1.0 200 OK\r\n\r\ngood 203.0.113.9");
     CHECK(strstr(nf.text, "dyndns: address changed, updating myunit.example.com\n") != NULL);
     CHECK(strstr(nf.text, "dyndns: updated myunit.example.com to 203.0.113.9\n") != NULL);
+    run_update(&nf, &d, 0, "HTTP/1.0 200 OK\r\n\r\nnochg 203.0.113.9\r\n");
+    CHECK_EQ_INT((int)DYNDNS_ERR_NO_UPDATE_NEEDED, (int)d.last_error);
+    CHECK(strstr(nf.text, "dyndns: update refused") == NULL);
     run_update(&nf, &d, 0, "HTTP/1.0 200 OK\r\n\r\nbadauth\r\n");
     CHECK(strstr(nf.text, "dyndns: update refused: badauth\n") != NULL);
     CHECK(strstr(nf.text, "dyndns: updated") == NULL);
@@ -383,7 +389,7 @@ int main(void)
     RUN(test_request_too_long_rejected);
     RUN(test_parse_check_answer);
     RUN(test_parse_check_answer_missing_marker);
-    RUN(test_parse_update_answer_good_only);
+    RUN(test_parse_update_answer);
     RUN(test_first_check_comes_after_90_ticks_and_loads_the_settings);
     RUN(test_a_long_interval_sets_the_reload);
     RUN(test_rejected_settings_retry_after_ten_ticks);
