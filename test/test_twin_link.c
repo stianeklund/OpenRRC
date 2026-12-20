@@ -249,6 +249,37 @@ static void wake_starts_call_with_silent_controller(void)
     CHECK_EQ_INT(2, bench.link.call_state);
 }
 
+/* Program mode 20 with a silent controller: manual connect stays up past the 500 ms hold and disconnects on the next wake. */
+static void ctrl_wake_stays_up_with_silent_controller(void)
+{
+    setup_mode(&bench, MODES_D_CTRL, 0, 0);
+    bench.link.hooks.dev_write = NULL;   /* nothing answers on COM0 */
+    run(&bench, 10000);
+    CHECK_EQ_INT(0, bench.link.call_state);
+    twin_link_wake(&bench.link);
+    run(&bench, 2000);                   /* past the 500 ms hold */
+    CHECK_EQ_INT(2, bench.link.call_state);
+    CHECK_EQ_INT(0, bench.link.hangups);
+    twin_link_wake(&bench.link);         /* manual disconnect */
+    run(&bench, 500);
+    CHECK_EQ_INT(0, bench.link.call_state);
+    CHECK_EQ_INT(1, bench.link.hangups);
+}
+
+/* Filtered mode 20 with STATUS: a bare PS; query from the controller gets an immediate PS1; reply. */
+static void status_pass_answers_ps_query_immediately(void)
+{
+    setup_filter(&bench, MODES_D_TS590_PASS_STATUS, MODES_D_TS590_PASS_STATUS);
+    run(&bench, 10000);
+    CHECK_EQ_INT(2, bench.link.call_state);
+    bench.link.end[TWIN_SERVER].md.ps_hold_ms = 9000;
+    bench.link.end[TWIN_CLIENT].md.ps_hold_ms = 9000;
+    clear(&bench);
+    from_controller(&bench, "PS;");
+    run(&bench, 200);
+    CHECK(strstr(bench.dev[TWIN_CLIENT].out, "PS1;") != NULL);
+}
+
 /* Program mode 20 end to end: no twin init on either device, and the radio's replies reach the controller unchanged. */
 static void ctrl_mode_passes_radio_replies_to_the_controller(void)
 {
@@ -294,6 +325,8 @@ int main(void)
     pass_changes_live();
     hangup_and_recall();
     wake_starts_call_with_silent_controller();
+    ctrl_wake_stays_up_with_silent_controller();
+    status_pass_answers_ps_query_immediately();
     ctrl_mode_passes_radio_replies_to_the_controller();
     stats_split_frames();
     return test_report("twin_link");

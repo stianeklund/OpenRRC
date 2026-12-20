@@ -779,12 +779,19 @@ static void test_twin_cat_page_and_menu(void)
 
     f = alloc_pass_fake(MODES_D_TS590_PASS_SMETER | MODES_D_TS590_PASS_STATUS);
     get(f, 0, "/twin-cat.htm", NULL);
-    CHECK(strstr(answer(f, 0), "value=\"1\" checked> <b>S-meter") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"2\"> <b>RF gain") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"4\" checked> <b>Status") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"32\"> <b>Errors") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"1\" checked> <b>S-meter (SM)") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"2\"> <b>RF gain (RG)") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"4\" checked> <b>Radio status &amp; power (IF, PS)") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"32\"> <b>Command errors (?;)") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"16\" data-off disabled> <b>Short read queries") != NULL);
+    CHECK(strstr(answer(f, 0), "Control unit only.") != NULL);
+    CHECK(strstr(answer(f, 0), "Radio unit only.") != NULL);
+    CHECK(strstr(answer(f, 0), "Filter is off: all CAT traffic already passes unchanged.") != NULL);
+    CHECK(strstr(answer(f, 0), "currently in another program mode") != NULL);
+    CHECK(strstr(answer(f, 0), "b.hasAttribute('data-off')") != NULL);
+    CHECK(strstr(answer(f, 0), "if (b.checked) v |= b.value") != NULL); /* retain disabled checked values */
     CHECK(strstr(answer(f, 0), "const act = ") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"64\"> <b>Filter CAT traffic") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"64\"> <b>Use TS-590 twin CAT filter") != NULL);
     settings_set_number(&f->settings, SETTING_MODE, MODES_D_TS590);   /* mode 18 does not use the option: no menu entry */
     get(f, 1, "/left.htm", NULL);
     CHECK(strstr(answer(f, 1), "twin-cat.htm") == NULL);
@@ -793,10 +800,22 @@ static void test_twin_cat_page_and_menu(void)
     f = alloc_pass_fake(MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_SMETER);
     settings_set_number(&f->settings, SETTING_MODE, MODES_D_CTRL);
     get(f, 0, "/twin-cat.htm", NULL);
-    CHECK(strstr(answer(f, 0), "value=\"64\" checked> <b>Filter CAT traffic") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"64\" checked> <b>Use TS-590 twin CAT filter") != NULL);
+    CHECK(strstr(answer(f, 0), "Checked items bypass the twin filter.") != NULL);
+    CHECK(strstr(answer(f, 0), "currently in another program mode") == NULL);
     CHECK(strstr(answer(f, 0), "data-keep") == NULL);
     get(f, 1, "/left.htm", NULL);
     CHECK(strstr(answer(f, 1), "twin-cat.htm") != NULL);
+    free(f);
+
+    f = alloc_pass_fake(MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_RFGAIN | MODES_D_TS590_PASS_QUERIES);
+    get(f, 0, "/twin-cat.htm", NULL);
+    CHECK(strstr(answer(f, 0), "value=\"2\" checked> <b>RF gain (RG)") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"16\" checked data-off disabled> <b>Short read queries") != NULL);
+    f->settings.raw[settings_off_device_type] = 1; /* control unit */
+    get(f, 1, "/twin-cat.htm", NULL);
+    CHECK(strstr(answer(f, 1), "value=\"2\" checked data-off disabled> <b>RF gain (RG)") != NULL);
+    CHECK(strstr(answer(f, 1), "value=\"16\" checked> <b>Short read queries") != NULL);
     free(f);
 }
 

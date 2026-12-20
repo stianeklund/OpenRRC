@@ -788,7 +788,7 @@ size_t modes_d_ts590_translate(struct modes_d *m, bool net, uint8_t *a, size_t n
         if (n >= 0x25 && starts(a, "IF")) {
             if (ts590_pass(m, MODES_D_TS590_PASS_STATUS) && ts590_to_controller(m, net))
                 return n;
-            if (!cp)
+            if (!cp || (is_ctrl(m) && net))
                 return 0;
             if (a[0x17] != '1' && a[0x18] != '1')
                 return 0;
@@ -824,7 +824,7 @@ size_t modes_d_ts590_translate(struct modes_d *m, bool net, uint8_t *a, size_t n
     /* the control panel cuts its device's RA/RM/PA replies down to set commands; a bare query is left alone on request */
     const bool cp_serial = cp && !net && !(ts590_pass(m, MODES_D_TS590_PASS_QUERIES) && n == 3);
     if (starts(a, "RA")) {
-        if (cp_serial) {
+        if (cp_serial && (!is_ctrl(m) || n >= 5)) {
             a[4] = ';';
             a[5] = 0;
             return 5;
@@ -840,10 +840,15 @@ size_t modes_d_ts590_translate(struct modes_d *m, bool net, uint8_t *a, size_t n
         return n;
     }
     if (starts(a, "RG")) {
-        /* The control panel's echo filter stops the S-meter-as-RG values coming back to the radio; it may only go
-         * when those values are no longer written (SMETER). */
-        if (ts590_pass(m, MODES_D_TS590_PASS_RFGAIN) && (!cp || ts590_pass(m, MODES_D_TS590_PASS_SMETER)))
-            return n;
+        if (is_ctrl(m)) {
+            if (!cp)
+                return net || ts590_pass(m, MODES_D_TS590_PASS_RFGAIN) ? n : 0;
+            /* The control unit writes fake RG values only when SMETER pass-through is off;
+             * drop only local echoes of that value, never radio replies or bare RG; queries. */
+            if (net || ts590_pass(m, MODES_D_TS590_PASS_SMETER) || n == 3)
+                return n;
+            return ((unsigned)parse_int(a + 2) & 0xffu) == m->gain_cache ? 0 : n;
+        }
         if (cp)
             return ((unsigned)parse_int(a + 2) & 0xffu) == m->gain_cache ? 0 : n;
         return net ? n : 0;
@@ -871,9 +876,17 @@ size_t modes_d_ts590_translate(struct modes_d *m, bool net, uint8_t *a, size_t n
         if (a[2] == '0')
             m->remote_init_done = false;
         /* the radio's power state reaches the controller (the radio unit already sends one every 10 s); a controller
-         * such as ARCI starts its session on the radio's PS1; */
-        if (cp && net && ts590_pass(m, MODES_D_TS590_PASS_STATUS))
-            return n;
+         * such as ARCI starts its session on the radio's PS1;. Bare PS; queries from the controller also pass and clear
+         * the radio unit's 10 s hold-off so the reply goes straight back. */
+        if (ts590_pass(m, MODES_D_TS590_PASS_STATUS)) {
+            if (cp && net)
+                return n;
+            if (n == 3 && cp != net) {
+                if (!cp)
+                    m->ps_hold_ms = 0;
+                return n;
+            }
+        }
         if (!m->ps_hold_ms && m->radio_on && !net) {
             m->ps_hold_ms = 10000;
             return n;
@@ -1077,14 +1090,14 @@ static void ts590_rs_init_step(struct modes_d *m)
         return;
     }
     if (m->init_index < 1) {
-        dbg(m, "mode 18: slave init started");
+        dbg(m, is_ctrl(m) ? "mode 20: radio init started" : "mode 18: slave init started");
         if (!is_ctrl(m))   /* mode 20 leaves the radio's AI setting to the controller */
             radio_write_str(m, k_ts590_init[0]);
         ++m->init_index;
         return;
     }
     if (!m->init_phase) {
-        dbg(m, "mode 18: slave init done");
+        dbg(m, is_ctrl(m) ? "mode 20: radio init done" : "mode 18: slave init done");
         udp_raw(m, "REINIT", 6);
     }
     m->init_phase = 1;
@@ -1194,6 +1207,8 @@ static void ts590_periodic(struct modes_d *m)
         m->init_started = false;
         m->remote_init_done = false;
         if (can_call) {
+            if (is_ctrl(m) && wk)
+                m->radio_on = true;
             warn(m, "CP-> radio wanted on, calling again after an error");
             m->hal.sip_call(m->hal.ctx, false);
             m->hold = MODES_D_TS590_RETRY;
@@ -1211,6 +1226,8 @@ static void ts590_periodic(struct modes_d *m)
         m->init_started = false;
         can_call = !m->hold && (m->radio_on || wk) && !m->in.call_inhibit;   /* radio_on may just have been cleared */
         if (can_call) {
+            if (is_ctrl(m) && wk)
+                m->radio_on = true;
             dbg(m, "CP-> radio wanted on, calling from idle");
             m->hal.sip_call(m->hal.ctx, false);
             m->hold = MODES_D_TS590_RETRY;
@@ -1218,6 +1235,8 @@ static void ts590_periodic(struct modes_d *m)
         led1(m, MODES_D_LED_OFF);
     } else if (s != 2) {
         if (can_call) {
+            if (is_ctrl(m) && wk)
+                m->radio_on = true;
             dbg(m, "CP-> radio wanted on, calling again (other call state)");
             m->hal.sip_call(m->hal.ctx, true);
             m->hold = MODES_D_TS590_RETRY;

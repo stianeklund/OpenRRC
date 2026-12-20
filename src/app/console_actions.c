@@ -397,11 +397,11 @@ static void flash_action(struct console_actions *c, enum console_action action)
 static const char *const TS590_PASS_SHORT[] = {"s-meter", "rf gain", "status", "read-only", "queries", "errors", "filter"};
 
 static const char *const TS590_PASS_NAMES[] = {
-    "S-meter: SM passes as SM, no RG meter writes",
-    "RF gain: RG replies pass (client echo filter off only with a)",
-    "status: IF replies pass, no RIT conversion",
+    "S-meter: SM passes as SM, no RG meter writes or echo filter",
+    "RF gain: RG replies from radio pass (radio unit only)",
+    "status: IF and PS replies pass, bare PS; queries pass",
     "read-only: ID BY FV MR XI VS3 VS4 replies, bare queries",
-    "queries: bare RA; RM; PA; not mangled",
+    "queries: bare RA; RM; PA; not mangled (control unit only)",
     "errors: ?; from the radio passes",
     "filter: mode 18 twin filter, a..f apply; off: unchanged CAT",
 };

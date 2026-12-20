@@ -643,20 +643,27 @@ static void ts590_pt_smeter(void)
     CHECK_EQ_INT(4, tr(&m, true, "SM0;", out));
 }
 
-static void ts590_pt_rfgain_needs_smeter_on_panel(void)
+static void ts590_pt_rfgain_and_echo_filter(void)
 {
     struct modes_d m;
     char out[64];
 
     pt_setup(&m, true);
     m.gain_cache = 135;
-    m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_RFGAIN;  /* alone: the echo filter stays */
+    m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_RFGAIN;  /* SMETER off: local echo filter stays */
     CHECK_EQ_INT(0, tr(&m, false, "RG135;", out));
-    CHECK_EQ_INT(0, tr(&m, true, "RG135;", out));
-    m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_RFGAIN | MODES_D_TS590_PASS_SMETER;
+    CHECK_EQ_INT(6, tr(&m, true, "RG135;", out));     /* radio reply from net is never caught by local echo filter */
+    CHECK_EQ_INT(3, tr(&m, false, "RG;", out));       /* bare query is never dropped as an echo */
+    m.gain_cache = 0;
+    CHECK_EQ_INT(3, tr(&m, false, "RG;", out));
+    m.gain_cache = 135;
+    m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_SMETER;  /* SMETER on: echo filter off even without RFGAIN */
     CHECK_EQ_INT(6, tr(&m, false, "RG135;", out));
     CHECK_EQ_INT(6, tr(&m, true, "RG135;", out));
+
     pt_setup(&m, false);
+    CHECK_EQ_INT(0, tr(&m, false, "RG128;", out));    /* radio unit drops RG replies unless RFGAIN is on */
+    CHECK_EQ_INT(6, tr(&m, true, "RG128;", out));
     m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_RFGAIN;
     CHECK_EQ_INT(6, tr(&m, false, "RG128;", out));    /* the radio's RG reply is forwarded */
 }
@@ -672,6 +679,8 @@ static void ts590_pt_status(void)
     m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_STATUS;
     CHECK_EQ_INT(38, tr(&m, false, frame, out));      /* radio unit forwards the IF reply */
     pt_setup(&m, true);
+    CHECK_EQ_INT(0, tr(&m, true, frame, out));        /* STATUS off: radio IF reply dropped, no RIT bounce back */
+    CHECK_EQ_INT(0, fk.udp_len);
     m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_STATUS;
     CHECK_EQ_INT(38, tr(&m, true, frame, out));       /* panel hands it to the controller ... */
     CHECK_EQ_INT(0, fk.com_len);                      /* ... without the RIT conversion */
@@ -937,12 +946,18 @@ static void ts590_pt_status_power(void)
     CHECK_EQ_INT(4, tr(&m, true, "PS0;", out));       /* PS0 passes and still ends the remote init */
     CHECK(!m.remote_init_done);
     CHECK_EQ_INT(0, tr(&m, false, "PS1;", out));      /* the controller's own PS1 is still rate limited (radio_on off) */
+    m.ps_hold_ms = 5000;
+    CHECK_EQ_INT(3, tr(&m, false, "PS;", out));       /* bare PS; query from controller passes even during hold-off */
+    CHECK_EQ_STR("PS;", out);
 
-    pt_setup(&m, false);                       /* radio unit: unchanged, one PS per 10 s */
+    pt_setup(&m, false);                       /* radio unit: periodic PS1; stays throttled to once per 10 s */
     m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_STATUS;
     m.radio_on = true;
     CHECK_EQ_INT(4, tr(&m, false, "PS1;", out));
     CHECK_EQ_INT(0, tr(&m, false, "PS1;", out));
+    CHECK_EQ_INT(3, tr(&m, true, "PS;", out));        /* bare PS; query from controller passes and clears the hold-off */
+    CHECK_EQ_STR("PS;", out);
+    CHECK_EQ_INT(4, tr(&m, false, "PS1;", out));      /* immediate reply goes back */
 }
 
 static void ts590_pt_readonly_direction(void)
@@ -980,6 +995,8 @@ static void ts590_pt_queries(void)
     pt_setup(&m, true);
     CHECK_EQ_INT(4, tr(&m, false, "RM;", out));       /* bare RM/PA queries come out mangled */
     CHECK_EQ_STR("RM;;", out);
+    CHECK_EQ_INT(3, tr(&m, false, "RA;", out));       /* short RA; never emits an embedded NUL byte in mode 20 */
+    CHECK_EQ_STR("RA;", out);
     m.cfg.ts590_pass = MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_QUERIES;
     CHECK_EQ_INT(3, tr(&m, false, "RM;", out));
     CHECK_EQ_STR("RM;", out);
@@ -1482,7 +1499,7 @@ int main(void)
     RUN(ts590_pass_and_truncate);
     RUN(ts590_radio_site_rules);
     RUN(ts590_pt_smeter);
-    RUN(ts590_pt_rfgain_needs_smeter_on_panel);
+    RUN(ts590_pt_rfgain_and_echo_filter);
     RUN(ts590_pt_status);
     RUN(ts590_pt_status_power);
     RUN(ts590_traces_each_radio_frame);

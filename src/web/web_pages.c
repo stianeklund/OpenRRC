@@ -445,49 +445,69 @@ void web_page_device_role(struct html_sink *out, const struct web_snapshot *snap
 
 /* OpenRRC option page of program mode 20 (not in v2.95): one checkbox per bit of enum modes_d_ts590_pass, bit i is 1 << i. The value
  * applies at once and goes to the OpenRRC options record, not to the v2.95 settings image. Mode 18 does not read it. */
+enum { TWIN_CAT_BOTH = 0, TWIN_CAT_RADIO = 1, TWIN_CAT_CONTROL = 2 };
+
 static const struct {
     const char *name;
     const char *what;
+    uint8_t role;   /* which unit reads this bit: the other role shows it greyed out */
 } TWIN_CAT_GROUPS[] = {
-    {"S-meter", "SM readings stay SM instead of being turned into RF gain."},
-    {"RF gain", "RG replies pass. On the control unit this works only together with S-meter."},
-    {"Status", "IF replies and the radio's power state (PS) pass."},
-    {"Read-only", "Replies to ID, BY, FV, MR, XI, VS3 and VS4 pass, and so do bare queries from the controller."},
-    {"Queries", "Bare RA; RM; and PA; queries from the controller stay unchanged."},
-    {"Errors", "A ?; reply from the radio reaches the controller."},
+    {"S-meter (SM)", "Pass SM readings and queries unchanged instead of converting them into RF gain (RG) to drive a twin radio's meter.", TWIN_CAT_BOTH},
+    {"RF gain (RG)", "Pass RG replies from the radio. Radio unit only.", TWIN_CAT_RADIO},
+    {"Radio status &amp; power (IF, PS)", "Pass IF status replies without RIT conversion, forward the radio's PS power state, and pass bare PS; queries.", TWIN_CAT_BOTH},
+    {"Read-only info (ID, BY, FV, MR, XI, VS3, VS4)", "Pass model, busy, firmware, memory, TX state and voice-guide replies, plus read queries from the controller.", TWIN_CAT_BOTH},
+    {"Short read queries (RA;, RM;, PA;)", "Keep short attenuator (RA;), meter (RM;) and preamp (PA;) queries unchanged instead of rewriting them as set commands. Control unit only.", TWIN_CAT_CONTROL},
+    {"Command errors (?;)", "Forward ?; error replies from the radio to the controller instead of dropping them.", TWIN_CAT_BOTH},
 };
 _Static_assert(sizeof TWIN_CAT_GROUPS / sizeof TWIN_CAT_GROUPS[0] == 6 && MODES_D_CTRL_FILTER == 1u << 6, "one row per bit");
 
 void web_page_twin_cat(struct html_sink *out, const struct web_snapshot *snap)
 {
     static const struct frame f = {NO_CACHE, true, false, "CAT controller"};
+    const bool filter_on = (snap->ts590_pass & MODES_D_CTRL_FILTER) != 0;
     frame_open(out, &f);
     html_sink_put(out, "<main class=\"overview\"><h1>CAT controller</h1>"
-                       "<p class=\"desc\">Settings for program mode 20, which passes Kenwood CAT between a CAT controller and the radio. "
-                       "Set the same values on both units. Program mode 18 ignores them.</p>\n");
+                       "<p class=\"desc\">Options for program mode 20 (Kenwood CAT controller). By default, CAT commands and replies "
+                       "pass unchanged between the controller and the radio while the units manage power and the link.</p>\n");
+    if (settings_get_number(&snap->settings, SETTING_MODE) != MODES_D_CTRL)
+        html_sink_put(out, "<p class=\"sub\">This unit is currently in another program mode; these options take effect only in program mode 20.</p>\n");
     if (snap->ts590_pass == WEB_TS590_PASS_NONE) {
         html_sink_put(out, "<p>Not available on this unit.</p></main>\n");
         frame_close(out, &f);
         return;
     }
-    /* The filter box comes first: the script enables the group boxes only while it is checked. */
+    /* The filter box comes first: the script enables the exception boxes only while it is checked. */
     html_sink_put(out, "<form id=\"tc\"><div class=\"acc pair\">\n<section><h2>CAT filter</h2><p>");
-    html_sink_printf(out, "<label><input type=\"checkbox\" value=\"%u\"%s> <b>Filter CAT traffic</b></label><br>",
-                     (unsigned)MODES_D_CTRL_FILTER, (snap->ts590_pass & MODES_D_CTRL_FILTER) ? " checked" : "");
-    html_sink_put(out, "<span class=\"sub\">Off: CAT passes between the controller and the radio unchanged. "
-                       "On: it runs through the TS-590 twin filter, which rewrites some commands and replies. "
-                       "The groups on the right let selected kinds through that filter untouched.</span></p></section>\n"
-                       "<section><h2>Let through the filter</h2>\n");
+    html_sink_printf(out, "<label><input type=\"checkbox\" value=\"%u\"%s> <b>Use TS-590 twin CAT filter</b></label><br>",
+                     (unsigned)MODES_D_CTRL_FILTER, filter_on ? " checked" : "");
+    html_sink_put(out, "<span class=\"sub\">Off (recommended for most CAT controllers, e.g. ARCI): all CAT traffic passes unchanged "
+                       "(the radio unit still blocks PS0;/PS1; power-set commands from the controller).<br>"
+                       "On: runs CAT through the mode 18 TS-590 twin translator, which drops or rewrites replies meant for a second TS-590. "
+                       "Match this setting on both units.</span></p></section>\n"
+                       "<section><h2>Filter exceptions (pass through unchanged)</h2>\n");
+    html_sink_printf(out, "<p id=\"tc-n\" class=\"sub\">%s</p>\n",
+                     filter_on ? "Checked items bypass the twin filter. Match shared items on both units."
+                               : "Filter is off: all CAT traffic already passes unchanged.");
     for (unsigned i = 0; i < sizeof TWIN_CAT_GROUPS / sizeof TWIN_CAT_GROUPS[0]; ++i) {
-        html_sink_printf(out, "<p><label><input type=\"checkbox\" value=\"%u\"%s> <b>%s</b></label><br><span class=\"sub\">%s</span></p>\n",
-                         1u << i, (snap->ts590_pass >> i) & 1u ? " checked" : "", TWIN_CAT_GROUPS[i].name, TWIN_CAT_GROUPS[i].what);
+        const bool wrong_role = (TWIN_CAT_GROUPS[i].role == TWIN_CAT_CONTROL && !snap->is_panel) ||
+                                (TWIN_CAT_GROUPS[i].role == TWIN_CAT_RADIO && snap->is_panel);
+        /* data-off keeps the box disabled whatever the filter box says; its stored value still goes back with Save. */
+        html_sink_printf(out, "<p><label><input type=\"checkbox\" value=\"%u\"%s%s> <b>%s</b></label><br><span class=\"sub\">%s</span></p>\n",
+                         1u << i, (snap->ts590_pass >> i) & 1u ? " checked" : "",
+                         wrong_role ? " data-off disabled" : "", TWIN_CAT_GROUPS[i].name,
+                         TWIN_CAT_GROUPS[i].what);
     }
-    html_sink_put(out, "<p class=\"sub\">These apply only while the filter is on.</p></section></div>\n"
+    html_sink_put(out, "</section></div>\n"
                        "<p><button>Save</button> <span id=\"tc-r\" role=\"status\"></span></p></form></main>\n<script>\n");
     html_sink_put(out, ACTION_JS);
     html_sink_put(out, "const f = document.getElementById('tc');\n"
                        "const box = f.querySelectorAll('input');\n"
-                       "const sync = () => box.forEach((b) => { if (b !== box[0]) b.disabled = !box[0].checked; });\n"
+                       "const note = document.getElementById('tc-n');\n"
+                       "const sync = () => {\n"
+                       "  box.forEach((b) => { if (b !== box[0]) b.disabled = !box[0].checked || b.hasAttribute('data-off'); });\n"
+                       "  note.textContent = box[0].checked ? 'Checked items bypass the twin filter. Match shared items on both units.'\n"
+                       "    : 'Filter is off: all CAT traffic already passes unchanged.';\n"
+                       "};\n"
                        "box[0].onchange = sync;\n"
                        "sync();\n"
                        "f.onsubmit = async (e) => {\n"

@@ -133,11 +133,11 @@ struct modes_d_config {
  * released, because a reply from the controller would reach the radio as a command it rejects. Without
  * MODES_D_CTRL_FILTER the group bits do nothing (CAT passes unchanged). */
 enum modes_d_ts590_pass {
-    MODES_D_TS590_PASS_SMETER = 0x01,   /* SM readings and queries pass as SM; no SM-to-RG conversion, no de-duplication */
-    MODES_D_TS590_PASS_RFGAIN = 0x02,   /* RG replies pass; the client's RG echo filter is off only together with SMETER */
-    MODES_D_TS590_PASS_STATUS = 0x04,   /* IF replies pass (the client skips the RIT conversion), and the radio's PS reaches the controller */
+    MODES_D_TS590_PASS_SMETER = 0x01,   /* SM readings and queries pass as SM; no SM-to-RG conversion, no de-duplication, no RG echo filter */
+    MODES_D_TS590_PASS_RFGAIN = 0x02,   /* RG replies from the radio pass (radio unit only) */
+    MODES_D_TS590_PASS_STATUS = 0x04,   /* IF replies pass (no RIT conversion), radio PS reaches controller, bare PS; queries pass */
     MODES_D_TS590_PASS_READONLY = 0x08, /* ID BY FV MR XI VS3 VS4 replies pass; bare queries from the controller too */
-    MODES_D_TS590_PASS_QUERIES = 0x10,  /* bare RA; RM; PA; from the controller are no longer mangled */
+    MODES_D_TS590_PASS_QUERIES = 0x10,  /* bare RA; RM; PA; from the controller are no longer mangled (control unit only) */
     MODES_D_TS590_PASS_ERRORS = 0x20,   /* ?; from the radio passes to the controller (still logged) */
     MODES_D_TS590_PASS_ALL = 0x3f,
     MODES_D_CTRL_FILTER = 0x40,         /* filter CAT like mode 18; the groups above apply only with this bit */
