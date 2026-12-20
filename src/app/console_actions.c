@@ -59,8 +59,11 @@ static const char SIP_INFO_TEXT[] = "OpenRRC INFO test";
 
 static void write_raw(struct console_actions *c, const char *text, size_t len)
 {
-    if (c->attached && len != 0)
+    if (c->attached && len != 0) {
+        ++c->writing;   /* a writer that polls the network (Telnet) can reach console_actions_trace again */
         c->io.write(c->io.ctx, (const uint8_t *)text, len);
+        --c->writing;
+    }
 }
 
 /* Text with every LF written as CR LF. */
@@ -1267,6 +1270,39 @@ void console_actions_poll(struct console_actions *c)
 void console_actions_print(struct console_actions *c, const char *text)
 {
     emit(c, text);
+}
+
+/* Bytes `text` takes on the wire: LF goes out as CR LF. */
+static size_t wire_length(const char *text)
+{
+    size_t n = 0;
+
+    for (; *text != '\0'; ++text)
+        n += *text == '\n' ? 2u : 1u;
+    return n;
+}
+
+bool console_actions_trace(struct console_actions *c, const char *text, size_t room)
+{
+    char note[48];
+
+    note[0] = '\0';
+    if (c->trace_dropped != 0)
+        (void)fmt_snprintf(note, sizeof note, "(%u trace lines dropped, console busy)\n", (unsigned)c->trace_dropped);
+    /* the line and the note, each with the line break and the prompt that console_actions_log adds around it */
+    const size_t per_line = 4u + CONSOLE_ACTIONS_TRACE_PROMPT_ROOM;
+    const size_t need = wire_length(text) + per_line + (note[0] != '\0' ? wire_length(note) + per_line : 0u);
+
+    if (c->writing != 0 || need > room) {
+        if (c->trace_dropped != UINT16_MAX)
+            ++c->trace_dropped;
+        return false;
+    }
+    c->trace_dropped = 0;
+    if (note[0] != '\0')
+        console_actions_log(c, note);
+    console_actions_log(c, text);
+    return true;
 }
 
 void console_actions_log(struct console_actions *c, const char *text)

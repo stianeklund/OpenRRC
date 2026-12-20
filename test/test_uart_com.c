@@ -365,6 +365,35 @@ static void test_put_direct_and_full(void)
     CHECK_EQ_INT(1, p.tx_overflow);
 }
 
+/* OpenRRC hardening: a writer waiting on a full ring sends a byte itself when the transmitter is idle, so the wait ends
+ * even if no THRE interrupt comes (it would otherwise hold the main loop until the watchdog resets the unit). */
+static void test_blocking_writer_drains_without_the_interrupt(void)
+{
+    struct mock m;
+    struct uart_port p;
+
+    setup(&m, &p, UART_ID_2);
+    p.hal.yield = m_yield;              /* yields, never makes room: only the writer's own pump can */
+    m.thre = false;
+    for (int i = 0; i < UART_COM_TX_MAX; ++i) {
+        CHECK(uart_port_put(&p, (uint8_t)i));
+    }
+    CHECK_EQ_INT(0, (int)uart_port_tx_free(&p));
+    m.thre = true;                      /* the transmitter went idle, but its interrupt never runs */
+    CHECK(uart_port_put(&p, 0xee));
+    CHECK_EQ_INT(1, m.yields);
+    CHECK_EQ_INT(1, (int)m.thr_len);
+    CHECK_EQ_INT(0, m.thr[0]);          /* the oldest byte went out first */
+    CHECK_EQ_INT(UART_COM_TX_MAX, p.tx_count);
+    CHECK(m.ier & UART_IER_THRE);       /* the interrupt stays armed for the rest */
+    CHECK_EQ_INT(0, (int)uart_port_tx_free(&p));
+
+    m.thre = true;
+    uart_port_isr(&p, 0x02);            /* the handler still drains as before */
+    CHECK_EQ_INT(1, (int)uart_port_tx_free(&p));
+    CHECK_EQ_INT(1, m.thr[1]);
+}
+
 static void test_usb_mode(void)
 {
     struct mock m;
@@ -663,6 +692,7 @@ int main(void)
     RUN(test_isr_receive);
     RUN(test_isr_transmit);
     RUN(test_put_direct_and_full);
+    RUN(test_blocking_writer_drains_without_the_interrupt);
     RUN(test_usb_mode);
     RUN(test_usb_rings_are_changed_with_the_usb_interrupt_blocked);
     RUN(test_line_coding);

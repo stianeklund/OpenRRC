@@ -135,8 +135,12 @@ void uart_port_isr(struct uart_port *p, uint8_t iir);
 bool uart_port_usb_mode(const struct uart_port *p);
 
 /* One byte to the transmit side. Returns false when the byte was dropped. In hardware mode a full ring
- * makes blocking ports call hal.yield (and give up if there is none). */
+ * makes blocking ports call hal.yield (and give up if there is none); between yields the writer sends a byte itself when
+ * the transmitter is idle, so the wait does not depend on the THRE interrupt alone. */
 bool uart_port_put(struct uart_port *p, uint8_t byte);
+
+/* Bytes the transmit ring can take now without waiting or dropping. */
+size_t uart_port_tx_free(const struct uart_port *p);
 
 /* Burst write: hold the USB kick, write, one kick at the end. len == 0 writes
  * nothing; otherwise ((len - 1) & 0xff) + 1 bytes are written (a 256-byte block writes 1 byte). */

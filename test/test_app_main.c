@@ -338,7 +338,7 @@ static void build_hal(struct platform_hal *h, struct fake *f)
 {
     memset(h, 0, sizeof *h);
     h->system = (struct platform_system_hal){f, s_wdt, s_feed, s_reset, s_clocks, s_pins, s_keyer, s_rst_pin, s_strap,
-                                             s_rtc, s_timer, s_rsid, s_board, s_ioexp, s_idle, s_console, s_log, NULL, NULL, NULL, s_sysinfo, NULL, NULL};
+                                             s_rtc, s_timer, s_rsid, s_board, s_ioexp, s_idle, s_console, s_log, NULL, NULL, NULL, s_sysinfo, NULL, NULL, NULL};
     h->store = (struct platform_store_hal){f, st_load, st_save, NULL, st_factory, NULL, NULL};
     h->serial = (struct platform_serial_hal){f, se_program, se_txd, se_nop, se_nop, se_nop};
     for (unsigned i = 0; i < UART_ID_COUNT; ++i)
@@ -899,6 +899,13 @@ static void winkeyer_serves_the_com_ports_in_function_8(void)
     CHECK_EQ_INT(10, app_instance.winkeyer.now_ms);
 }
 
+static char g_trace_sink[256];
+static void s_trace_line(void *c, const char *line)
+{
+    (void)c;
+    (void)strncat(g_trace_sink, line, sizeof g_trace_sink - strlen(g_trace_sink) - 1);
+}
+
 /* The COMx trace switches (debug menu 2..5) print one line per forwarded or received frame: replies as COMn-TX, host bytes as COMn-RX. */
 static void com_trace_lines_follow_the_switches(void)
 {
@@ -926,6 +933,18 @@ static void com_trace_lines_follow_the_switches(void)
     attach_rx_line(&app_instance.uart[UART_ID_3], &rx3, "\x15");
     app_poll(&app_instance);
     CHECK(strstr(f.trace_lines, "COM2-TX: c0 [1]\n") != NULL);      /* debug level 3 traces every port */
+
+    /* a platform with the droppable trace sink gets the lines there, not in the log */
+    f.trace_lines[0] = '\0';
+    g_trace_sink[0] = '\0';
+    hal_instance.system.trace_line = s_trace_line;
+    app_debug_com_trace_set(&app_instance, 2, true);
+    attach_rx_line(&app_instance.uart[UART_ID_3], &rx3, "\x15");
+    app_poll(&app_instance);
+    CHECK_EQ_STR("", f.trace_lines);
+    CHECK(strstr(g_trace_sink, "COM2-RX: 15 [1]\n") != NULL);
+    CHECK(strstr(g_trace_sink, "COM2-TX: c0 [1]\n") != NULL);
+    hal_instance.system.trace_line = NULL;
 }
 
 /* A paddle contact flushes the WinKeyer buffer and tells the host (0xC6). */

@@ -47,6 +47,8 @@ struct rig {
     const char *late_keys;      /* io_read_late: the keys, each released by main-loop progress */
     unsigned late_pos;
     unsigned starved_reads;
+    const char *nested_trace;   /* io_write: a trace line raised while the console writes (a Telnet writer polling the network) */
+    bool nested_printed;
 };
 
 static int io_read(void *c)
@@ -63,6 +65,11 @@ static void io_write(void *c, const uint8_t *d, size_t n)
     for (size_t i = 0; i < n && r->out_len + 1 < sizeof r->out; ++i)
         r->out[r->out_len++] = (char)d[i];
     r->out[r->out_len] = '\0';
+    if (r->nested_trace != NULL) {
+        const char *line = r->nested_trace;
+        r->nested_trace = NULL;
+        r->nested_printed = console_actions_trace(&r->con, line, SIZE_MAX);
+    }
 }
 
 static void bus_write(void *c, uint8_t b0, uint8_t b1)
@@ -870,6 +877,52 @@ static void test_set_attached_overrides_and_attach_restores(void)
     CHECK(!r.con.attached);
 }
 
+/* OpenRRC change: a COMx trace line prints only when the console takes it whole without waiting, so a busy console no
+ * longer stalls the main loop. Dropped lines are counted and the count prints before the next line that fits. */
+static void test_trace_lines_drop_when_the_console_is_busy(void)
+{
+    struct rig r;
+    const char *line = "COM0-RX: FA00014142200;[14]\n";
+    const size_t need = strlen(line) + 1u + 4u + CONSOLE_ACTIONS_TRACE_PROMPT_ROOM;   /* LF as CR LF, break and prompt */
+
+    rig_init(&r);
+    CHECK(console_actions_trace(&r.con, line, need));
+    CHECK(strstr(r.out, "COM0-RX: FA00014142200;[14]\r\n") != NULL);
+
+    r.out_len = 0;
+    r.out[0] = '\0';
+    CHECK(!console_actions_trace(&r.con, line, need - 1u));
+    CHECK(!console_actions_trace(&r.con, line, 0));
+    CHECK_EQ_INT(0, (int)r.out_len);
+    CHECK_EQ_INT(2, r.con.trace_dropped);
+    CHECK(!console_actions_trace(&r.con, line, need));   /* the count line needs room of its own */
+    CHECK_EQ_INT(3, r.con.trace_dropped);
+    CHECK(console_actions_trace(&r.con, "COM0-TX: FA00014095200;[14]\n", SIZE_MAX));
+    const char *note = strstr(r.out, "(3 trace lines dropped, console busy)\r\n");
+    CHECK(note != NULL);
+    CHECK(note != NULL && strstr(note, "COM0-TX: FA00014095200;[14]\r\n") != NULL);
+    CHECK_EQ_INT(0, r.con.trace_dropped);
+
+    /* a trace raised while the console writes (Telnet's writer polls the network) is dropped, not nested */
+    r.out_len = 0;
+    r.out[0] = '\0';
+    r.nested_trace = "COM0-RX: nested[6]\n";
+    CHECK(console_actions_trace(&r.con, "COM0-TX: outer[5]\n", SIZE_MAX));
+    CHECK(r.nested_trace == NULL);
+    CHECK(!r.nested_printed);
+    CHECK(strstr(r.out, "nested") == NULL);
+    CHECK_EQ_INT(1, r.con.trace_dropped);
+    CHECK_EQ_INT(0, r.con.writing);
+
+    /* a detached console prints nothing either way */
+    settings_set_number(&r.app.settings, SETTING_UART0_MODE, 1);
+    console_actions_attach(&r.con);
+    r.out_len = 0;
+    r.out[0] = '\0';
+    (void)console_actions_trace(&r.con, line, SIZE_MAX);
+    CHECK_EQ_INT(0, (int)r.out_len);
+}
+
 static void test_flash_delete_profiles_and_radio_usb_actions(void)
 {
     struct rig r;
@@ -1100,6 +1153,7 @@ int main(void)
     RUN(test_radio_ts590_pass_through_keys);
     RUN(test_hwtest_output_mapping);
     RUN(test_banner_uses_crlf);
+    RUN(test_trace_lines_drop_when_the_console_is_busy);
     RUN(test_flash_keys_print_format);
     RUN(test_tone_keys_drive_voices);
     RUN(test_codec_register_write_and_read);

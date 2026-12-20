@@ -90,6 +90,9 @@ struct platform_system_hal {
      * watchdog. */
     void (*trace)(void *ctx, uint16_t where);
     bool (*reset_trace)(void *ctx, uint16_t *where, uint32_t *abort_kind, uint32_t *abort_pc);
+    /* COMx trace lines of the debug menu: printed like log lines, but only when the console takes the whole line without
+     * waiting; dropped and counted otherwise (OpenRRC change, see console_actions_trace). May be NULL: they go to log. */
+    void (*trace_line)(void *ctx, const char *line);
 };
 
 /* Main-loop trace points: 0x01xx loop steps, 0x02ii per-ms slot i, 0x03ii 10 ms step i, 0x04ii 100 ms step i,

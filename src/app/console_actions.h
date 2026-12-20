@@ -15,7 +15,8 @@ enum {
     CONSOLE_ACTIONS_WDT_DIALOG_MS = 900000,   /* watchdog around the blocking dialogs (menu rows codec 7 and 8) */
     CONSOLE_ACTIONS_PROMPT_MAX = 40,          /* longest answer to a sys menu prompt (a host name fits the 33 bytes of the STUN client) */
     CONSOLE_ACTIONS_DNS_WAIT_POLLS = 1500,    /* 10 ms polls until a console DNS query is given up (15 s, the resolver's own schedule) */
-    CONSOLE_ACTIONS_WDT_DEFAULTS_MS = 60000   /* watchdog around the "set defaults" dialogs (0xea60) */
+    CONSOLE_ACTIONS_WDT_DEFAULTS_MS = 60000,  /* watchdog around the "set defaults" dialogs (0xea60) */
+    CONSOLE_ACTIONS_TRACE_PROMPT_ROOM = 40    /* room kept for the prompt a log line prints again ("openrrc/<page>> " plus CR LF) */
 };
 
 struct app;
@@ -49,6 +50,8 @@ struct console_actions {
     uint8_t keyer_test_seq;       /* radio menu '2' ASCII sequence counter */
     bool waiting;                 /* a prompt is waiting for a key (wait_key) */
     uint8_t audio_mode;           /* audio menu path last chosen (0 idle .. 3 rtp), 0xff = none yet */
+    uint8_t writing;              /* console output in progress (nesting depth) */
+    uint16_t trace_dropped;       /* trace lines dropped since the last one printed */
 };
 
 void console_actions_init(struct console_actions *c, struct app *app, struct audio_platform *audio,
@@ -68,5 +71,13 @@ void console_actions_sip_audio_notice(struct console_actions *c);
 /* System log sink (platform_hal log): `text` with LF as CR LF; nothing while detached. */
 void console_actions_log(struct console_actions *c, const char *text);
 void console_actions_print(struct console_actions *c, const char *text);   /* raw: no line end is added */
+
+/* A COMx trace line (debug menu): printed as console_actions_log prints it, but only when the console can take it without
+ * waiting. `room` is the output space free now (SIZE_MAX when the channel cannot tell). The line is dropped and counted when it
+ * does not fit whole, or when console output is already in progress (a Telnet writer that polls the network traces the
+ * frames it receives meanwhile). The next line printed is preceded by the count. Returns true when printed.
+ * OpenRRC change: v2.95 waits for room, which stalls the main loop (audio, RTP) while frames arrive faster than the
+ * console sends them. */
+bool console_actions_trace(struct console_actions *c, const char *text, size_t room);
 
 #endif

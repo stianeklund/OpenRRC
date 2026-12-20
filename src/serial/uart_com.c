@@ -261,6 +261,20 @@ static bool put_usb(struct uart_port *p, uint8_t byte)
     return stored;
 }
 
+/* A writer that waits on a full ring sends the next byte itself when the transmitter is idle, with the THRE interrupt
+ * off so the handler cannot take the same byte. OpenRRC hardening (v2.95 waits for the interrupt only): the wait ends even
+ * when no THRE interrupt comes, so a lost interrupt cannot hold the main loop until the watchdog resets the unit. */
+static void tx_pump_while_waiting(struct uart_port *p)
+{
+    ier_clear(p, UART_IER_THRE);
+    if (p->tx_count != 0 && (p->hal.read_lsr(p->hal.ctx) & LSR_THRE) != 0) {
+        p->hal.write_thr(p->hal.ctx, tx_pop(p));
+    }
+    if (p->tx_count != 0) {
+        ier_set(p, UART_IER_THRE);
+    }
+}
+
 static bool put_hw(struct uart_port *p, uint8_t byte)
 {
     const struct uart_info *info = info_of(p);
@@ -274,6 +288,7 @@ static bool put_hw(struct uart_port *p, uint8_t byte)
                 return false;
             }
             p->hal.yield(p->hal.ctx);
+            tx_pump_while_waiting(p);
         }
     }
     if (p->tx_count == 0 && (p->hal.read_lsr(p->hal.ctx) & LSR_THRE) != 0) {
@@ -295,6 +310,11 @@ static bool put_hw(struct uart_port *p, uint8_t byte)
 bool uart_port_put(struct uart_port *p, uint8_t byte)
 {
     return uart_port_usb_mode(p) ? put_usb(p, byte) : put_hw(p, byte);
+}
+
+size_t uart_port_tx_free(const struct uart_port *p)
+{
+    return (size_t)(info_of(p)->tx_cap - p->tx_count);
 }
 
 void uart_port_put_block(struct uart_port *p, const uint8_t *data, size_t len)

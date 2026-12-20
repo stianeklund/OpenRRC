@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "port/lpc2387/port_console.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -196,6 +197,18 @@ static void console_log(void *ctx, const char *line)
     console_actions_log(&g_console, line);
 }
 
+/* COMx trace lines: the room is the free space of the UART0 ring; a redirected console (Telnet, USB HID terminal) cannot
+ * tell, so only the guard against nested output applies there. */
+static void console_trace_line(void *ctx, const char *line)
+{
+    (void)ctx;
+    if (irq_text_defer(line))
+        return;
+    irq_text_drain();
+    const size_t room = g_redirect.write != NULL ? SIZE_MAX : uart_port_tx_free(&g_app->uart[UART_ID_0]);
+    (void)console_actions_trace(&g_console, line, room);
+}
+
 /* No interrupt handler prints through here today; one that did would get its text printed later as a log line. */
 static void console_print(void *ctx, const char *text)
 {
@@ -225,6 +238,7 @@ void port_console_fill(struct platform_system_hal *hal, struct app *app)
     hal->console_attach = console_attach;
     hal->log = console_log;
     hal->print = console_print;
+    hal->trace_line = console_trace_line;
 }
 
 void port_console_print_serial(const char *text)

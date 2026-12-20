@@ -13,7 +13,8 @@ enum {
 
 /* ---- COM0 radio port and trace ---- */
 
-/* COMx trace through the console: one line when the port's switch is on or the debug level is 3. */
+/* COMx trace through the console: one line when the port's switch is on or the debug level is 3. The line goes to the
+ * droppable trace sink when the platform has one: a busy console drops trace lines rather than stalling the main loop. */
 void app_com_trace(const struct app *a, unsigned port, char dir, const uint8_t *data, size_t len)
 {
     char line[COM_DEBUG_MAX_BYTES * 3 + 48];   /* "%02x " per byte, stamp, header, length */
@@ -22,7 +23,11 @@ void app_com_trace(const struct app *a, unsigned port, char dir, const uint8_t *
     if (len == 0 || !com_debug_wants_trace(&a->com_debug, port, a->debug_level))
         return;
     n = com_debug_format(&a->com_debug, port, dir, data, len, (uint16_t)a->timers.sip_nonce_secret, num8(a, SETTING_MODE), line, sizeof line);
-    if (n != 0 && a->hw->system.log != NULL)
+    if (n == 0)
+        return;
+    if (a->hw->system.trace_line != NULL)
+        a->hw->system.trace_line(a->hw->system.ctx, line);
+    else if (a->hw->system.log != NULL)
         a->hw->system.log(a->hw->system.ctx, line);
 }
 
