@@ -191,7 +191,7 @@ static void transfer(uint32_t block, uint16_t id, uint32_t payload)
     CHECK_EQ_INT(term.file_len, r.verdict.a);
     CHECK(memcmp(&chip.mem[LOADER_STAGING_BASE], file, term.file_len) == 0);
     CHECK(logged("OK"));
-    CHECK(logged("not installed"));
+    CHECK(logged("; staged **"));
     CHECK_EQ_INT(SPI_FLASH_PROTECT_ALL, chip.status);
     CHECK(settings_untouched());
 }
@@ -282,6 +282,39 @@ static void unknown_flash_is_refused_before_xmodem(void)
     CHECK_EQ_INT(0, chip.erases);
 }
 
+static void confirm_install_takes_capital_y_only(void)
+{
+    reset_all(SPI_FLASH_ID_SST25VF016B);
+    enqueue('y');
+    enqueue('n');
+    enqueue('Y');
+    CHECK(serial_loader_confirm_install(&io, SERIAL_LOADER_CONFIRM_MS));
+    CHECK(logged("Press capital Y"));
+    CHECK(!logged("skipped"));
+
+    reset_all(SPI_FLASH_ID_SST25VF016B);
+    enqueue('y');
+    uint32_t t0 = term.now;
+    CHECK(!serial_loader_confirm_install(&io, 1000));
+    CHECK(term.now - t0 >= 1000);
+    CHECK(logged("Install skipped"));
+}
+
+static void install_messages_format_ok_and_error(void)
+{
+    reset_all(SPI_FLASH_ID_SST25VF016B);
+    serial_loader_install_start(&io, "armed update");
+    const struct app_install_verdict ok = {APP_INSTALL_OK, 4096, 0x12345678u};
+    serial_loader_install_result(&io, &ok);
+    CHECK(logged("Installing (armed update)"));
+    CHECK(logged("Install: OK, 4096 bytes, crc 0x12345678"));
+
+    reset_all(SPI_FLASH_ID_SST25VF016B);
+    const struct app_install_verdict err = {APP_INSTALL_IAP_COPY, 0x3000u, 8u};
+    serial_loader_install_result(&io, &err);
+    CHECK(logged("Install: failed: iap copy failed 0x00003000 0x00000008"));
+}
+
 int main(void)
 {
     RUN(banner_shows_version_and_missing_app);
@@ -296,5 +329,7 @@ int main(void)
     RUN(escape_leaves_the_loader);
     RUN(no_sender_times_out);
     RUN(unknown_flash_is_refused_before_xmodem);
+    RUN(confirm_install_takes_capital_y_only);
+    RUN(install_messages_format_ok_and_error);
     return test_report("serial_loader");
 }

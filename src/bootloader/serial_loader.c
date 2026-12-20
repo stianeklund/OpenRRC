@@ -61,6 +61,23 @@ static const char *transfer_text(enum xm_rx_status s)
     return "?";
 }
 
+static const char *install_text(enum app_install_result r)
+{
+    switch (r) {
+    case APP_INSTALL_OK: return "OK";
+    case APP_INSTALL_STAGING_INVALID: return "staging invalid";
+    case APP_INSTALL_TOO_LARGE: return "image too large";
+    case APP_INSTALL_BAD_HEAD: return "invalid app header";
+    case APP_INSTALL_IAP_PREPARE: return "iap prepare failed";
+    case APP_INSTALL_IAP_ERASE: return "iap erase failed";
+    case APP_INSTALL_IAP_COPY: return "iap copy failed";
+    case APP_INSTALL_IAP_COMPARE: return "iap compare failed";
+    case APP_INSTALL_VERIFY_CRC: return "flash crc mismatch";
+    case APP_INSTALL_RETIRE_FAILED: return "staging retire failed";
+    }
+    return "?";
+}
+
 static void put_result(const struct serial_loader_io *io, const struct serial_loader_result *r)
 {
     if (r->verdict.result == LOADER_OK) {
@@ -68,7 +85,7 @@ static void put_result(const struct serial_loader_io *io, const struct serial_lo
         put_dec(io, r->verdict.a);
         put_str(io, " bytes, crc ");
         put_hex(io, r->verdict.b);
-        put_str(io, "; staged only, not installed **\r\n");
+        put_str(io, "; staged **\r\n");
         return;
     }
     put_str(io, "\r\n** Loader: failed: ");
@@ -143,4 +160,42 @@ struct serial_loader_result serial_loader_run(const struct serial_loader_io *io,
     r.verdict = loader_staging_finish(&st, rx.status == XM_RX_DONE, xm_rx_received(&rx));
     put_result(io, &r);
     return r;
+}
+
+bool serial_loader_confirm_install(const struct serial_loader_io *io, uint32_t window_ms)
+{
+    put_str(io, "** Press capital Y within 10 s to install **\r\n");
+    const uint32_t start = io->now_ms(io->ctx);
+    while (io->now_ms(io->ctx) - start < window_ms) {
+        if (io->get(io->ctx) == SERIAL_LOADER_CONFIRM_KEY)
+            return true;
+    }
+    put_str(io, "** Install skipped; image stays staged **\r\n");
+    return false;
+}
+
+void serial_loader_install_start(const struct serial_loader_io *io, const char *reason)
+{
+    put_str(io, "** Installing (");
+    put_str(io, reason);
+    put_str(io, ") **\r\n");
+}
+
+void serial_loader_install_result(const struct serial_loader_io *io, const struct app_install_verdict *v)
+{
+    if (v->result == APP_INSTALL_OK) {
+        put_str(io, "** Install: OK, ");
+        put_dec(io, v->a);
+        put_str(io, " bytes, crc ");
+        put_hex(io, v->b);
+        put_str(io, " **\r\n");
+        return;
+    }
+    put_str(io, "** Install: failed: ");
+    put_str(io, install_text(v->result));
+    put_str(io, " ");
+    put_hex(io, v->a);
+    put_str(io, " ");
+    put_hex(io, v->b);
+    put_str(io, " **\r\n");
 }

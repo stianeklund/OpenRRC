@@ -163,9 +163,10 @@ add_library(rrc_boot STATIC
     src/bootloader/loader_staging.c
     src/bootloader/serial_loader.c
     src/bootloader/flash_map.c
+    src/bootloader/app_install.c
 )
 target_link_libraries(rrc_boot PUBLIC rrc_core)
-foreach(suite boot_app_check xmodem_rx loader_staging serial_loader flash_map)
+foreach(suite boot_app_check xmodem_rx loader_staging serial_loader flash_map app_install)
     rrc_add_suite(${suite} rrc_boot)
 endforeach()
 

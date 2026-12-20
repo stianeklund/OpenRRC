@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "boot_board.h"
 
+#include <string.h>
+
 #include "port/lpc2387/lpc23xx_regs.h"
 
 /* Bit positions: NXP LPC23xx User Manual (UM10211); pin function codes: the PINSEL function tables. */
@@ -163,4 +165,43 @@ static void spi_exchange(void *ctx, uint8_t *buf, size_t len)
 void boot_board_flash_hal(struct spi_flash_hal *hal)
 {
     *hal = (struct spi_flash_hal){NULL, NULL, flash_select, spi_exchange, NULL, NULL};
+}
+
+/* ---- app_install_hal ---- */
+
+enum { IAP_ROM_ENTRY = 0x7ffffff1u };
+
+/* Interrupts stay masked throughout the bootloader, so VICIntEnable is not touched here. */
+static void boot_iap_call(void *ctx, uint32_t frame[IAP_FRAME_WORDS])
+{
+    (void)ctx;
+    register uint32_t *command_reg __asm__("r0") = frame;
+    register uint32_t *result_reg __asm__("r1") = frame;
+    register uint32_t entry_reg __asm__("r4") = IAP_ROM_ENTRY;
+    __asm__ volatile("mov lr, pc\n\tbx r4"
+                     : "+r"(command_reg), "+r"(result_reg), "+r"(entry_reg)
+                     :
+                     : "r2", "r3", "r12", "lr", "memory", "cc");
+}
+
+static void internal_flash_read(void *ctx, uint32_t addr, uint8_t *dst, size_t len)
+{
+    (void)ctx;
+    if (addr < BOOT_APP_BASE || addr > FLASH_MAP_USER_END || len > FLASH_MAP_USER_END - addr) {
+        memset(dst, 0xff, len);
+        return;
+    }
+    memcpy(dst, (const void *)(uintptr_t)addr, len);
+}
+
+void boot_board_install_hal(struct app_install_hal *hal, uint32_t ram_words[APP_INSTALL_BLOCK_SIZE / 4])
+{
+    *hal = (struct app_install_hal){
+        NULL,
+        {NULL, boot_iap_call},
+        internal_flash_read,
+        (uint8_t *)ram_words,
+        (uint32_t)(uintptr_t)ram_words,
+        APP_INSTALL_CCLK_KHZ,
+    };
 }

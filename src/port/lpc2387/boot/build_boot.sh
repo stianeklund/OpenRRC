@@ -19,7 +19,7 @@ CFLAGS="-mcpu=arm7tdmi-s -marm -mlittle-endian -ffreestanding -fno-common -ffunc
 
 SRCS="src/port/lpc2387/boot/boot_vectors.S src/port/lpc2387/boot/boot_main.c src/port/lpc2387/boot/boot_board.c
  src/bootloader/boot_app_check.c src/bootloader/serial_loader.c src/bootloader/xmodem_rx.c src/bootloader/loader_staging.c
- src/io/spi_flash.c src/util/crc.c"
+ src/bootloader/flash_map.c src/bootloader/app_install.c src/system/iap.c src/io/spi_flash.c src/util/crc.c"
 # newlib and libgcc only for memset/memcpy and the division helpers; the link script refuses any .data or .bss they could bring.
 $CC $CFLAGS -nostartfiles -Wl,--gc-sections -Wl,-Map,"$OUT/boot.map" -T src/port/lpc2387/boot/boot.ld \
     -o "$OUT/boot.elf" $SRCS -Wl,--start-group -lc -lgcc -Wl,--end-group

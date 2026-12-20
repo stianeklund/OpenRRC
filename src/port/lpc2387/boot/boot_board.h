@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 
+#include "bootloader/app_install.h"
 #include "bootloader/serial_loader.h"
 #include "io/spi_flash.h"
 
@@ -36,5 +37,6 @@ void boot_board_close(const struct boot_saved *saved);
 
 void boot_board_io(struct serial_loader_io *io);
 void boot_board_flash_hal(struct spi_flash_hal *hal);
+void boot_board_install_hal(struct app_install_hal *hal, uint32_t ram_words[APP_INSTALL_BLOCK_SIZE / 4]);
 
 #endif

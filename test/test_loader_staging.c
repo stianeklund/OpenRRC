@@ -305,6 +305,112 @@ static void xmodem_end_to_end(void)
     CHECK(settings_untouched());
 }
 
+static void check_valid_and_invalid_staged(void)
+{
+    fresh_chip(SPI_FLASH_ID_SST25VF016B);
+    uint32_t total = make_file(4096, LOADER_TYPE_APPLICATION);
+    memcpy(&chip.mem[LOADER_STAGING_BASE], file, total);
+    uint32_t expected_crc = crc32_update(0, &file[LOADER_HEADER_SIZE], 4096);
+    struct loader_verdict v = loader_staging_check(&flash);
+    CHECK_EQ_INT(LOADER_OK, v.result);
+    CHECK_EQ_INT(total, v.a);
+    CHECK_EQ_INT(expected_crc, v.b);
+    CHECK_EQ_INT(0, chip.erases);
+    CHECK_EQ_INT(0, chip.programs);
+    CHECK_EQ_INT(SPI_FLASH_PROTECT_ALL, chip.status);
+
+    /* Unknown flash ID: refused without touching anything */
+    chip.id = 0xef14;
+    v = loader_staging_check(&flash);
+    CHECK_EQ_INT(LOADER_FLASH_UNKNOWN, v.result);
+    CHECK_EQ_INT(0xef14, v.a);
+    CHECK_EQ_INT(0, chip.erases);
+
+    /* Wrong type */
+    chip.id = SPI_FLASH_ID_SST25VF016B;
+    chip.mem[LOADER_STAGING_BASE + 12] = 0x24;
+    v = loader_staging_check(&flash);
+    CHECK_EQ_INT(LOADER_WRONG_TYPE, v.result);
+
+    /* Header length larger than staging area */
+    total = make_file(4096, LOADER_TYPE_APPLICATION);
+    memcpy(&chip.mem[LOADER_STAGING_BASE], file, total);
+    chip.mem[LOADER_STAGING_BASE] = 0x00;
+    chip.mem[LOADER_STAGING_BASE + 1] = 0x09;
+    chip.mem[LOADER_STAGING_BASE + 2] = 0x00;
+    chip.mem[LOADER_STAGING_BASE + 3] = 0x00;
+    v = loader_staging_check(&flash);
+    CHECK_EQ_INT(LOADER_TOO_LARGE, v.result);
+    CHECK_EQ_INT(0x90000, v.a);
+    CHECK_EQ_INT(LOADER_STAGING_SIZE, v.b);
+
+    /* CRC mismatch */
+    total = make_file(4096, LOADER_TYPE_APPLICATION);
+    memcpy(&chip.mem[LOADER_STAGING_BASE], file, total);
+    chip.mem[LOADER_STAGING_BASE + LOADER_HEADER_SIZE + 5] ^= 1;
+    v = loader_staging_check(&flash);
+    CHECK_EQ_INT(LOADER_CRC_MISMATCH, v.result);
+    CHECK_EQ_INT(0, chip.erases);
+    CHECK(settings_untouched());
+}
+
+static void retire_erases_header_and_reprotects(void)
+{
+    fresh_chip(SPI_FLASH_ID_SST25VF016B);
+    uint32_t total = make_file(4096, LOADER_TYPE_APPLICATION);
+    memcpy(&chip.mem[LOADER_STAGING_BASE], file, total);
+    CHECK(spi_flash_init(&flash));
+    struct loader_verdict v = loader_staging_retire(&flash);
+    CHECK_EQ_INT(LOADER_OK, v.result);
+    CHECK_EQ_INT(1, chip.erases);
+    CHECK_EQ_INT(0, not_erased(LOADER_STAGING_BASE, 0x1000));
+    CHECK(chip.mem[LOADER_STAGING_BASE + 0x1000] == file[0x1000]);
+    CHECK_EQ_INT(SPI_FLASH_PROTECT_ALL, chip.status);
+    CHECK(settings_untouched());
+
+    /* Write-protect refusal: nothing erased, chip stays protected */
+    fresh_chip(SPI_FLASH_ID_SST25VF016B);
+    memcpy(&chip.mem[LOADER_STAGING_BASE], file, total);
+    chip.wp = true;
+    CHECK(spi_flash_init(&flash));
+    v = loader_staging_retire(&flash);
+    CHECK_EQ_INT(LOADER_VERIFY_FAILED, v.result);
+    CHECK_EQ_INT(0, chip.erases);
+    CHECK_EQ_INT(SPI_FLASH_PROTECT_ALL, chip.status);
+    CHECK(memcmp(&chip.mem[LOADER_STAGING_BASE], file, 16) == 0);
+
+    /* Standalone retire with unknown flash ID: nothing erased or changed */
+    fresh_chip(0xef14);
+    memcpy(&chip.mem[LOADER_STAGING_BASE], file, total);
+    v = loader_staging_retire(&flash);
+    CHECK_EQ_INT(LOADER_FLASH_UNKNOWN, v.result);
+    CHECK_EQ_INT(0xef14, v.a);
+    CHECK_EQ_INT(0, chip.erases);
+    CHECK_EQ_INT(SPI_FLASH_PROTECT_ALL, chip.status);
+    CHECK(memcmp(&chip.mem[LOADER_STAGING_BASE], file, 16) == 0);
+}
+
+static void staging_present_checks_header_only(void)
+{
+    fresh_chip(SPI_FLASH_ID_SST25VF016B);
+    CHECK(!loader_staging_present(&flash));   /* blank / retired 0xff header */
+
+    uint32_t total = make_file(4096, LOADER_TYPE_APPLICATION);
+    memcpy(&chip.mem[LOADER_STAGING_BASE], file, total);
+    CHECK(loader_staging_present(&flash));
+
+    /* Wrong type */
+    chip.mem[LOADER_STAGING_BASE + 12] = 0x24;
+    CHECK(!loader_staging_present(&flash));
+
+    /* Unknown flash ID */
+    chip.mem[LOADER_STAGING_BASE + 12] = LOADER_TYPE_APPLICATION;
+    chip.id = 0xef14;
+    CHECK(!loader_staging_present(&flash));
+    CHECK_EQ_INT(0, chip.erases);
+    CHECK_EQ_INT(0, chip.programs);
+}
+
 int main(void)
 {
     RUN(begin_identifies_unprotects_and_erases);
@@ -324,5 +430,8 @@ int main(void)
     RUN(verify_failure_is_refused);
     RUN(block_without_begin_is_refused);
     RUN(xmodem_end_to_end);
+    RUN(check_valid_and_invalid_staged);
+    RUN(retire_erases_header_and_reprotects);
+    RUN(staging_present_checks_header_only);
     return test_report("loader_staging");
 }

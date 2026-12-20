@@ -55,6 +55,18 @@ struct loader_verdict loader_staging_begin(struct loader_staging *st, struct spi
 /* struct xm_rx_sink callback; `ctx` is the struct loader_staging. */
 bool loader_staging_block(void *ctx, uint32_t offset, const uint8_t *data, size_t len);
 
+/* Quick read-only header check: identifies the flash and reports whether staging 0x180000 holds
+ * a non-empty type-0x23/subtype-0 header (without computing the payload CRC). */
+bool loader_staging_present(struct spi_flash *flash);
+
+/* Read-only validation of whatever sits in staging 0x180000: identifies the flash (accepted IDs only),
+ * checks the header and the payload CRC. Never writes either flash. On LOADER_OK: a = total length, b = CRC. */
+struct loader_verdict loader_staging_check(struct spi_flash *flash);
+
+/* Retire a validated staged image: unprotect, erase the 4 KiB header sector at 0x180000, re-protect.
+ * Leaves the flash protected even when an erase/poll fails. */
+struct loader_verdict loader_staging_retire(struct spi_flash *flash);
+
 /* `transfer_ok`: the receiver reported XM_RX_DONE. `received`: bytes delivered (sender padding included). */
 struct loader_verdict loader_staging_finish(struct loader_staging *st, bool transfer_ok, uint32_t received);
 

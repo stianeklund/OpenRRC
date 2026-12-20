@@ -79,31 +79,72 @@ bool loader_staging_block(void *ctx, uint32_t offset, const uint8_t *data, size_
     return true;
 }
 
-static struct loader_verdict validate(struct loader_staging *st, uint32_t received)
+static struct loader_verdict validate_staged(struct spi_flash *flash, uint32_t max_len, bool is_transfer)
 {
     uint8_t header[LOADER_HEADER_SIZE];
-    if (received < LOADER_HEADER_SIZE)
-        return verdict(LOADER_NO_DATA, 0, received);
-    spi_flash_read(st->flash, LOADER_STAGING_BASE, header, sizeof header);
+    if (max_len < LOADER_HEADER_SIZE)
+        return verdict(LOADER_NO_DATA, 0, max_len);
+    spi_flash_read(flash, LOADER_STAGING_BASE, header, sizeof header);
     const uint32_t length = be32(header);
     const uint32_t expected_crc = be32(header + 4);
     if (header[12] != LOADER_TYPE_APPLICATION || header[13] != LOADER_SUBTYPE)
         return verdict(LOADER_WRONG_TYPE, header[12], header[13]);
     if (length <= LOADER_HEADER_SIZE)
-        return verdict(LOADER_NO_DATA, length, received);
-    if (length > received)
-        return verdict(LOADER_LENGTH, length, received);
+        return verdict(LOADER_NO_DATA, length, max_len);
+    if (length > max_len)
+        return verdict(is_transfer ? LOADER_LENGTH : LOADER_TOO_LARGE, length, max_len);
 
     uint32_t crc = 0;
     uint8_t chunk[CHUNK];
     for (uint32_t done = LOADER_HEADER_SIZE; done < length; done += CHUNK) {
         uint32_t n = length - done < CHUNK ? length - done : CHUNK;
-        spi_flash_read(st->flash, LOADER_STAGING_BASE + done, chunk, n);
+        spi_flash_read(flash, LOADER_STAGING_BASE + done, chunk, n);
         crc = crc32_update(crc, chunk, n);
     }
     if (crc != expected_crc)
         return verdict(LOADER_CRC_MISMATCH, expected_crc, crc);
     return verdict(LOADER_OK, length, crc);
+}
+
+bool loader_staging_present(struct spi_flash *flash)
+{
+    if (!spi_flash_init(flash))
+        return false;
+    uint8_t header[LOADER_HEADER_SIZE];
+    spi_flash_read(flash, LOADER_STAGING_BASE, header, sizeof header);
+    return header[12] == LOADER_TYPE_APPLICATION &&
+           header[13] == LOADER_SUBTYPE &&
+           be32(header) > LOADER_HEADER_SIZE;
+}
+
+struct loader_verdict loader_staging_check(struct spi_flash *flash)
+{
+    if (!spi_flash_init(flash))
+        return verdict(LOADER_FLASH_UNKNOWN, flash->id, 0);
+    return validate_staged(flash, LOADER_STAGING_SIZE, false);
+}
+
+struct loader_verdict loader_staging_retire(struct spi_flash *flash)
+{
+    if (!spi_flash_init(flash))
+        return verdict(LOADER_FLASH_UNKNOWN, flash->id, 0);
+    struct loader_verdict v = verdict(LOADER_OK, 0, 0);
+    spi_flash_write_status(flash, SPI_FLASH_PROTECT_NONE);
+    if (!spi_flash_wait_ready(flash)) {
+        v = verdict(LOADER_FLASH_TIMEOUT, LOADER_STAGING_BASE, 0);
+    } else {
+        uint8_t status = spi_flash_read_status(flash);
+        if (status & SPI_FLASH_PROTECT_ALL) {
+            v = verdict(LOADER_VERIFY_FAILED, LOADER_STAGING_BASE, status);
+        } else {
+            spi_flash_erase_sector(flash, LOADER_STAGING_BASE);
+            if (!spi_flash_wait_ready(flash))
+                v = verdict(LOADER_FLASH_TIMEOUT, LOADER_STAGING_BASE, 0);
+        }
+    }
+    spi_flash_write_status(flash, SPI_FLASH_PROTECT_ALL);
+    (void)spi_flash_wait_ready(flash);
+    return v;
 }
 
 struct loader_verdict loader_staging_finish(struct loader_staging *st, bool transfer_ok, uint32_t received)
@@ -112,7 +153,7 @@ struct loader_verdict loader_staging_finish(struct loader_staging *st, bool tran
         return st->failure;
     struct loader_verdict v = st->failure.result != LOADER_OK ? st->failure
                               : !transfer_ok                  ? verdict(LOADER_TRANSFER_FAILED, received, 0)
-                                                              : validate(st, received);
+                                                              : validate_staged(st->flash, received, true);
     if (v.result != LOADER_OK) {   /* as the application's reject: no plausible header stays behind */
         spi_flash_erase_sector(st->flash, LOADER_STAGING_BASE);
         (void)spi_flash_wait_ready(st->flash);

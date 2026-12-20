@@ -23,6 +23,7 @@ static struct model {
     bool busy_forever;      /* fault: the status register always reports busy */
     bool stuck;             /* fault: programming `stuck_addr` has no effect */
     uint32_t stuck_addr;
+    bool wp;                /* fault: status register refuses writes (write-protect pin) */
 } chip;
 
 static void m_select(void *ctx, bool on)
@@ -56,7 +57,7 @@ static void m_exchange(void *ctx, uint8_t *buf, size_t len)
     case SPI_FLASH_CMD_WRDI: chip.wel = false; break;
     case SPI_FLASH_CMD_EWSR: chip.ewsr = true; break;
     case SPI_FLASH_CMD_WRSR:
-        if (chip.ewsr) {
+        if (chip.ewsr && !chip.wp) {
             chip.status = buf[1];
         }
         chip.ewsr = false;
