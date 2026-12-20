@@ -28,7 +28,7 @@ enum {
     WEB_SNAPSHOTS_MAX = 4,             /* most snapshot slots a platform can hand over */
     WEB_QUERY_MAX = 64,
     WEB_ROUTE_COUNT = 28,
-    WEB_POST_ROUTE_COUNT = 7
+    WEB_POST_ROUTE_COUNT = 8
 };
 
 enum web_route {
@@ -82,6 +82,11 @@ struct web_env {
      * still changed). Both NULL: the page says the option is not available. */
     uint8_t (*ts590_pass_get)(void *ctx);
     bool (*ts590_pass_set)(void *ctx, uint8_t value);
+    /* OpenRRC option (deviation, not in v2.95): audio stream off, any program mode (app_audio_off_set). get: the running state.
+     * set: applies it at once and saves it; false when the save failed (the running state still changed). Both NULL: the
+     * Advanced page does not show the option. */
+    bool (*audio_off_get)(void *ctx);
+    bool (*audio_off_set)(void *ctx, bool off);
 };
 
 struct web_request {
@@ -106,7 +111,7 @@ struct web_job {
 /* The POST currently being received (one at a time). */
 enum web_post_kind {
     WEB_POST_NONE, WEB_POST_KIND_SETTINGS, WEB_POST_KIND_PROFILES, WEB_POST_KIND_LOGIN, WEB_POST_KIND_IMPORT,
-    WEB_POST_KIND_DEVICE_ROLE, WEB_POST_KIND_TWIN_CAT
+    WEB_POST_KIND_DEVICE_ROLE, WEB_POST_KIND_TWIN_CAT, WEB_POST_KIND_AUDIO_STREAM
 };
 
 struct web_post {

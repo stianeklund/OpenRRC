@@ -35,6 +35,8 @@ struct fake {
     uint8_t pass;                  /* TS-590 twin pass-through, running value */
     bool pass_save_fails;
     int pass_sets;
+    bool audio_off, audio_save_fails;
+    int audio_sets;
 };
 
 static int fk_write(void *ctx, int pcb, const uint8_t *data, size_t len)
@@ -756,6 +758,25 @@ static bool fk_pass_set(void *ctx, uint8_t value)
     return !f->pass_save_fails;
 }
 
+static bool fk_audio_get(void *ctx) { return ((struct fake *)ctx)->audio_off; }
+
+static bool fk_audio_set(void *ctx, bool off)
+{
+    struct fake *f = ctx;
+    ++f->audio_sets;
+    f->audio_off = off;
+    return !f->audio_save_fails;
+}
+
+static struct fake *alloc_audio_fake(bool off)
+{
+    struct fake *f = alloc_fake(8192);
+    f->web.env.audio_off_get = fk_audio_get;
+    f->web.env.audio_off_set = fk_audio_set;
+    f->audio_off = off;
+    return f;
+}
+
 static struct fake *alloc_pass_fake(uint8_t running)
 {
     struct fake *f = alloc_fake(8192);
@@ -765,6 +786,70 @@ static struct fake *alloc_pass_fake(uint8_t running)
     f->pass_save_fails = false;
     f->pass_sets = 0;
     return f;
+}
+
+/* OpenRRC option "audio stream": a form of its own at the end of the Advanced page (P3), shown only where the platform offers it. */
+static void test_audio_stream_on_advanced_page(void)
+{
+    struct fake *f = alloc_fake(8192);
+    get(f, 0, "/settings.htm?P3", NULL);
+    CHECK(strstr(answer(f, 0), "Audio stream") == NULL);
+    free(f);
+
+    f = alloc_audio_fake(false);
+    get(f, 0, "/settings.htm?P3", NULL);
+    CHECK(strstr(answer(f, 0), "<option value=\"0\" selected>On</option><option value=\"1\">Off</option>") != NULL);
+    get(f, 1, "/settings.htm?P1", NULL);                 /* only the Advanced page */
+    CHECK(strstr(answer(f, 1), "Audio stream") == NULL);
+    free(f);
+
+    f = alloc_audio_fake(true);
+    get(f, 0, "/settings.htm?P3", NULL);
+    CHECK(strstr(answer(f, 0), "<option value=\"0\">On</option><option value=\"1\" selected>Off</option>") != NULL);
+    free(f);
+}
+
+static void test_audio_stream_post(void)
+{
+    static const char ACTION[] = "X-OpenRRC-Action: audio-stream\r\n";
+    struct fake *f = alloc_audio_fake(false);
+    post_form(f, 0, "/audio-stream", "audio=1", NULL);   /* the script-only header is missing */
+    CHECK(strstr(answer(f, 0), "403 Forbidden") != NULL);
+    post_form(f, 1, "/audio-stream", "audio=1", "X-OpenRRC-Action: twin-cat\r\n");
+    CHECK(strstr(answer(f, 1), "403 Forbidden") != NULL);
+    post_form(f, 2, "/audio-stream", "audio=2", ACTION);
+    CHECK(strstr(answer(f, 2), "400 Bad Request") != NULL);
+    post_form(f, 3, "/audio-stream", "pass=01", ACTION);
+    CHECK(strstr(answer(f, 3), "400 Bad Request") != NULL);
+    CHECK_EQ_INT(0, f->audio_sets);
+    free(f);
+
+    f = alloc_audio_fake(false);
+    post_form(f, 0, "/audio-stream", "audio=1", ACTION);
+    CHECK(strstr(answer(f, 0), "200 Saved") != NULL);
+    CHECK(f->audio_off);
+    post_form(f, 1, "/audio-stream", "audio=0", ACTION);
+    CHECK(strstr(answer(f, 1), "200 Saved") != NULL);
+    CHECK(!f->audio_off);
+    f->audio_save_fails = true;
+    post_form(f, 2, "/audio-stream", "audio=1", ACTION);
+    CHECK(strstr(answer(f, 2), "202 Applied, not saved") != NULL);
+    CHECK(f->audio_off);
+    CHECK_EQ_INT(3, f->audio_sets);
+    free(f);
+
+    f = alloc_fake(8192);                                /* no platform support */
+    post_form(f, 0, "/audio-stream", "audio=1", ACTION);
+    CHECK(strstr(answer(f, 0), "503") != NULL);
+    free(f);
+
+    f = alloc_audio_fake(false);
+    settings_set_string(&f->settings, SETTING_WEBUSR1, "admin");
+    settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
+    post_form(f, 0, "/audio-stream", "audio=1", ACTION);   /* a locked unit needs the login */
+    CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
+    CHECK(!f->audio_off);
+    free(f);
 }
 
 /* The program mode 20 option page: menu entry only in mode 20, one box per bit, checked as the running value. */
@@ -1147,6 +1232,8 @@ int main(void)
     RUN(test_device_role_restarts_only_after_save);
     RUN(test_twin_cat_page_and_menu);
     RUN(test_twin_cat_post);
+    RUN(test_audio_stream_on_advanced_page);
+    RUN(test_audio_stream_post);
     RUN(test_settings_post_changes_value_and_redirects);
     RUN(test_settings_post_without_refurl_answers_apply_prompt);
     RUN(test_settings_post_needs_the_login);

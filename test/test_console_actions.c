@@ -1119,6 +1119,36 @@ static void test_radio_ts590_pass_through_keys(void)
     CHECK_EQ_INT(MODES_D_TS590_PASS_ALL, stored.ts590_pass);   /* the old record is untouched */
 }
 
+/* OpenRRC option "audio stream": radio menu 4 toggles it live, s saves it next to the pass-through bits. */
+static void test_radio_audio_stream_key(void)
+{
+    struct rig r;
+    struct openrrc_options stored;
+
+    rig_init(&r);
+    chip_reset();
+    spi_flash_construct(&r.app.flash, &chip_hal);
+    CHECK(!app_audio_off_get(&r.app));
+    type(&r, "r");
+    clear_out(&r);
+    type(&r, "?");
+    CHECK(strstr(r.out, "  4  audio stream on ") != NULL);
+    clear_out(&r);
+    type(&r, "4");
+    CHECK(app_audio_off_get(&r.app));
+    CHECK(r.app.rtp_env.audio_off);
+    CHECK(strstr(r.out, "audio stream  off  (s saves)") != NULL);
+    clear_out(&r);
+    type(&r, "?");
+    CHECK(strstr(r.out, "  4  audio stream off") != NULL);
+    type(&r, "s");
+    CHECK(app_options_read_stored(&r.app, &stored));
+    CHECK(stored.audio_off);
+    type(&r, "4");
+    CHECK(!app_audio_off_get(&r.app));
+    CHECK(!r.app.rtp_env.audio_off);
+}
+
 /* OpenRRC console layout: an action answers in one line and the prompt follows; the page marks the state; a log line
  * that arrives while the prompt is shown gets its own line and the prompt comes back. */
 static void test_one_line_replies_states_and_log_lines(void)
@@ -1151,6 +1181,7 @@ static void test_one_line_replies_states_and_log_lines(void)
 int main(void)
 {
     RUN(test_radio_ts590_pass_through_keys);
+    RUN(test_radio_audio_stream_key);
     RUN(test_hwtest_output_mapping);
     RUN(test_banner_uses_crlf);
     RUN(test_trace_lines_drop_when_the_console_is_busy);

@@ -615,6 +615,63 @@ static void tx_flags_control_panel(void)
     CHECK_EQ_INT(0, fk.sent[13]);
 }
 
+/* OpenRRC option: no audio stream. */
+static void audio_off_tx_keepalive_only(void)
+{
+    setup();
+    env.control_panel = false;
+    env.tx_mode = RTP_TX_CONTINUOUS;   /* the option wins over continuous */
+    env.audio_off = true;
+    enable();
+    send_audio(100, 0, 80, 1);   /* first frame is the keep-alive, with silence */
+    CHECK_EQ_INT(1, fk.sends);
+    CHECK_EQ_INT(0x55, fk.sent[16]);   /* A-law silence, not the 0xAA the producer wrote */
+    send_audio(100, 0, 80, 2);
+    send_audio(100, 0, 80, 3);
+    CHECK_EQ_INT(1, fk.sends);
+    for (int i = 0; i < RTP_HOLD_TICKS; ++i)
+        rtp_hold_tick(&rtp);
+    send_audio(100, 0, 80, 4);
+    CHECK_EQ_INT(2, fk.sends);
+    env.mode = RTP_MODE_NONE;    /* program mode 0 does not bypass it */
+    for (int i = 0; i < RTP_HOLD_TICKS; ++i)
+        rtp_hold_tick(&rtp);
+    send_audio(100, 0, 80, 5);
+    send_audio(100, 0, 80, 6);
+    CHECK_EQ_INT(3, fk.sends);
+    env.audio_off = false;       /* back on: every frame */
+    send_audio(100, 0, 80, 7);
+    send_audio(100, 0, 80, 8);
+    CHECK_EQ_INT(5, fk.sends);
+}
+
+static void audio_off_panel_ptt_keeps_flag(void)
+{
+    setup();
+    env.control_panel = true;
+    env.audio_off = true;
+    env.ptt_state = 1;
+    enable();
+    send_audio(100, 0, 80, 1);   /* PTT held: frames carry the flag at full rate, silenced */
+    send_audio(100, 0, 80, 2);
+    CHECK_EQ_INT(2, fk.sends);
+    CHECK_EQ_INT(RTP_FLAG_PTT, fk.sent[13]);
+    CHECK_EQ_INT(0x55, fk.sent[16]);   /* A-law silence, not the 0xAA the producer wrote */
+}
+
+static void audio_off_rx_dropped(void)
+{
+    setup();
+    env.audio_off = true;
+    enable();
+    CHECK(!rx(1));               /* not queued */
+    CHECK_EQ_INT(0, rtp.queue_len);
+    CHECK_EQ_INT(RTP_RX_TIMEOUT_TICKS, rtp_activity_counter(&rtp));   /* the stream still counts as alive */
+    env.audio_off = false;
+    CHECK(rx(2));
+    CHECK_EQ_INT(1, rtp.queue_len);
+}
+
 static void tx_inhibit_and_closed(void)
 {
     setup();
@@ -910,6 +967,9 @@ int main(void)
     RUN(tx_header_and_lengths);
     RUN(tx_oversize_dropped);
     RUN(tx_flags_control_panel);
+    RUN(audio_off_tx_keepalive_only);
+    RUN(audio_off_panel_ptt_keeps_flag);
+    RUN(audio_off_rx_dropped);
     RUN(tx_inhibit_and_closed);
     RUN(tx_throttle_panel);
     RUN(tx_throttle_radio);

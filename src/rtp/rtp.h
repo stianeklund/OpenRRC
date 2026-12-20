@@ -73,6 +73,10 @@ struct rtp_env {
     bool tx_inhibit;       /* radio control blocks audio transmission */
     bool alt_ptt;          /* sets RTP_FLAG_PTT_ALT while ptt_state != 0 on a control panel */
     bool rx_silent;        /* rx audio is silent (used by RTP_TX_SQUELCH) */
+    /* OpenRRC option (not in v2.95): "Audio stream off", for digital modes whose audio does not go through this link. Frames
+     * sent carry silence and only the keep-alive frame goes out, except while a control panel holds PTT (the PTT flag rides on
+     * the frames); received audio is dropped, but PTT flags and the activity counter still follow the peer. */
+    bool audio_off;
 };
 
 struct rtp_pkt {

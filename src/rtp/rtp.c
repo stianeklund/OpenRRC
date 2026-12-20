@@ -284,6 +284,8 @@ bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
         r->rx_ssrc = ssrc;
     }
 
+    if (r->env->audio_off)
+        return false;   /* OpenRRC option: the peer's audio is not played */
     if (r->queue_len >= r->jitter_depth)
         return false;
     return queue_insert(r, data, len);
@@ -340,7 +342,7 @@ static void pop_played(struct rtp *r)
 static bool throttle_allows(struct rtp *r)
 {
     const struct rtp_env *e = r->env;
-    if (e->mode == RTP_MODE_NONE)
+    if (e->mode == RTP_MODE_NONE && !e->audio_off)
         return true;
 
     bool quiet;
@@ -352,6 +354,9 @@ static bool throttle_allows(struct rtp *r)
         if (!quiet && e->tx_mode == RTP_TX_SQUELCH)
             quiet = e->rx_silent;
     }
+    /* OpenRRC option: no audio stream. A control panel keeps sending while it holds PTT: the flag rides on the frames. */
+    if (e->audio_off && !(e->control_panel && e->ptt_state != 0))
+        quiet = true;
     if (!quiet)
         return true;
     if (r->hold != 0)
@@ -394,7 +399,7 @@ static void send_frame(struct rtp *r, uint8_t *pkt)
     if (total > RTP_PKT_MAX)
         return;
 
-    if (e->mode == RTP_MODE_AUDIO_ONLY && e->tx_mode != RTP_TX_CONTINUOUS) {
+    if (e->audio_off || (e->mode == RTP_MODE_AUDIO_ONLY && e->tx_mode != RTP_TX_CONTINUOUS)) {
         /* n2 is 16 bit and wraps for an absurd sample count: no data bytes then. */
         size_t data_len = n2 > RTP_FRAME_HEADER_LEN ? (size_t)n2 - RTP_FRAME_HEADER_LEN : 0;
         if (cls == CLASS_16BIT)

@@ -13,7 +13,7 @@ static const struct console_prompt REG_PROMPTS[] = {{"\nreg [hex] : ", 3}, {"dat
  * 0x80 | slot = enum console_state; TAB pads to CONSOLE_PAGE_COL2, VT to CONSOLE_PAGE_TITLE_RIGHT. */
 
 _Static_assert(CONSOLE_STATE_AUDIO_MODE == 0x13 && CONSOLE_STATE_PANEL == 0x16 && CONSOLE_STATE_RTS_CTS == 0x1d &&
-                   CONSOLE_STATE_CTRL_FILTER == 0x24 && CONSOLE_STATE_COUNT == 0x25,
+                   CONSOLE_STATE_CTRL_FILTER == 0x24 && CONSOLE_STATE_COUNT == 0x26 && CONSOLE_STATE_AUDIO_STREAM == 0x25,
                "page templates hold these slot numbers (generated layout)");
 
 static const char PAGE_ROOT[] =
@@ -124,7 +124,7 @@ static const char PAGE_RADIO[] =
     "  1  panel/radio  " "\x96" "\t a  s-meter      " "\x97" "\n"
     "  2  keyer ascii\t b  rf gain      " "\x98" "\n"
     "  3  pass details\t c  status       " "\x99" "\n"
-    "\t d  read-only    " "\x9a" "\n"
+    "  4  audio stream " "\xa5" "\t d  read-only    " "\x9a" "\n"
     "\t e  queries      " "\x9b" "\n"
     "\t f  errors       " "\x9c" "\n"
     "\t g  filter       " "\xa4" "\n"
@@ -268,6 +268,7 @@ static const struct console_item RADIO_ITEMS[] = {
     KEY('1', CONSOLE_ACTION_RADIO_TOGGLE_PANEL, true),
     KEY('2', CONSOLE_ACTION_RADIO_TEST_KEYER_ASCII, true),
     KEY('3', CONSOLE_ACTION_RADIO_TS590_PASS_SHOW, false),
+    KEY('4', CONSOLE_ACTION_RADIO_AUDIO_STREAM, false),
     RANGE('a', 'g', CONSOLE_ACTION_RADIO_TS590_PASS_TOGGLE, false),
     KEY('9', CONSOLE_ACTION_RADIO_TS590_PASS_ALL, false),
     KEY('0', CONSOLE_ACTION_RADIO_TS590_PASS_NONE, false),

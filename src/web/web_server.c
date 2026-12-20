@@ -53,7 +53,7 @@ _Static_assert(sizeof GET_TABLE / sizeof GET_TABLE[0] == WEB_ROUTE_COUNT, "GET t
 _Static_assert(WEB_ROUTE_MESSAGE <= UINT8_MAX, "routes fit GET_ROUTE");
 
 static const struct http_post_entry POST_TABLE[WEB_POST_ROUTE_COUNT] = {
-    {"/flash"}, {"/settings"}, {"/importSettings"}, {"/profilesPOST"}, {"/login"}, {"/device-role"}, {"/twin-cat"},
+    {"/flash"}, {"/settings"}, {"/importSettings"}, {"/profilesPOST"}, {"/login"}, {"/device-role"}, {"/twin-cat"}, {"/audio-stream"},
 };
 
 enum {
@@ -191,6 +191,8 @@ static struct web_snapshot *take_snapshot(struct web_server *w, const struct htt
     snap->device_role_writable = c->auth == HTTP_AUTH_PRIMARY && w->env.set_device_role != NULL && w->env.restart != NULL;
     snap->ts590_pass = w->env.ts590_pass_get != NULL && w->env.ts590_pass_set != NULL ? w->env.ts590_pass_get(w->env.ctx)
                                                                                       : WEB_TS590_PASS_NONE;
+    snap->audio_off = w->env.audio_off_get != NULL && w->env.audio_off_set != NULL ? (w->env.audio_off_get(w->env.ctx) ? 1 : 0)
+                                                                                    : WEB_AUDIO_OFF_NONE;
 
     if (needs & (NEED_INFO | NEED_STATUS)) {
         snapshot_info(w, snap);
@@ -625,6 +627,7 @@ static enum web_post_kind post_kind_of(const char *path)
     if (strcmp(path, "/importSettings") == 0) return WEB_POST_KIND_IMPORT;
     if (strcmp(path, "/device-role") == 0) return WEB_POST_KIND_DEVICE_ROLE;
     if (strcmp(path, "/twin-cat") == 0) return WEB_POST_KIND_TWIN_CAT;
+    if (strcmp(path, "/audio-stream") == 0) return WEB_POST_KIND_AUDIO_STREAM;
     return WEB_POST_NONE;
 }
 
@@ -729,7 +732,7 @@ static int post_start(struct web_server *w, struct http_conn *c, const char *pat
     memset(&w->post, 0, sizeof w->post);
     w->post.kind = kind;
     w->post.owner_pcb = c->pcb;
-    if (kind == WEB_POST_KIND_DEVICE_ROLE || kind == WEB_POST_KIND_TWIN_CAT)
+    if (kind == WEB_POST_KIND_DEVICE_ROLE || kind == WEB_POST_KIND_TWIN_CAT || kind == WEB_POST_KIND_AUDIO_STREAM)
         return WEB_POST_HEADERS;
     if (kind == WEB_POST_KIND_IMPORT) {
         settings_import_init(&w->post.import);
@@ -764,7 +767,7 @@ static size_t action_body_length(enum web_post_kind kind, const char *value)
             return sizeof "type=control" - 1;
         return 0;
     }
-    return strcmp(value, "7") == 0 ? sizeof "pass=00" - 1 : 0;
+    return strcmp(value, "7") == 0 ? sizeof "pass=00" - 1 : 0;   /* "pass=XX" and "audio=0" are both 7 bytes */
 }
 
 static int post_dispatch(void *ctx, int pcb, const char *path, int state, const char *line)
@@ -780,12 +783,14 @@ static int post_dispatch(void *ctx, int pcb, const char *path, int state, const 
     if (w->post.kind == WEB_POST_NONE || w->post.owner_pcb != pcb) {
         return 0;
     }
-    if (w->post.kind == WEB_POST_KIND_DEVICE_ROLE || w->post.kind == WEB_POST_KIND_TWIN_CAT) {
+    if (w->post.kind == WEB_POST_KIND_DEVICE_ROLE || w->post.kind == WEB_POST_KIND_TWIN_CAT ||
+        w->post.kind == WEB_POST_KIND_AUDIO_STREAM) {
         const bool role = w->post.kind == WEB_POST_KIND_DEVICE_ROLE;
+        const char *action = role ? "device-role" : w->post.kind == WEB_POST_KIND_TWIN_CAT ? "twin-cat" : "audio-stream";
         struct web_settings_post *p = &w->post.form;
         if (line[0] != '\0') {
             const char *value = header_value(line, "x-openrrc-action:");
-            if (value != NULL && strcmp(value, role ? "device-role" : "twin-cat") == 0)
+            if (value != NULL && strcmp(value, action) == 0)
                 w->post.same_origin_header = true;
             value = header_value(line, "content-type:");
             if (value != NULL && strcmp(value, "application/x-www-form-urlencoded") == 0)
@@ -922,6 +927,29 @@ static void finish_twin_cat(struct web_server *w, struct http_conn *c)
         send_status(w, c, 202, "Applied, not saved");
 }
 
+/* Body of the audio-stream POST: "audio=0" (stream on) or "audio=1" (stream off). Answers like the twin-cat POST: 200 saved, 202
+ * applied but not saved. */
+static void finish_audio_stream(struct web_server *w, struct http_conn *c)
+{
+    const struct web_settings_post *p = &w->post.form;
+    const bool valid = p->field_len == sizeof "audio=0" - 1 && memcmp(p->field, "audio=", 6) == 0 &&
+                       (p->field[6] == '0' || p->field[6] == '1');
+    const bool off = valid && p->field[6] == '1';
+    post_release(w);
+    if (!valid) {
+        send_status(w, c, 400, "Bad Request");
+        return;
+    }
+    if (w->env.audio_off_set == NULL) {
+        send_status(w, c, 503, "Option unavailable");
+        return;
+    }
+    if (w->env.audio_off_set(w->env.ctx, off))
+        send_status(w, c, 200, "Saved");
+    else
+        send_status(w, c, 202, "Applied, not saved");
+}
+
 static int post_byte(void *ctx, int pcb, const char *path, int state, uint8_t byte)
 {
     (void)path;
@@ -951,11 +979,14 @@ static int post_byte(void *ctx, int pcb, const char *path, int state, uint8_t by
     }
     case WEB_POST_KIND_DEVICE_ROLE:
     case WEB_POST_KIND_TWIN_CAT:
+    case WEB_POST_KIND_AUDIO_STREAM:
         p->field[p->field_len++] = (char)byte;   /* header phase limits this body to one short field */
         if (--p->content_length != 0)
             return HTTP_POST_BODY_STATE;
         if (w->post.kind == WEB_POST_KIND_DEVICE_ROLE)
             finish_device_role(w, c);
+        else if (w->post.kind == WEB_POST_KIND_AUDIO_STREAM)
+            finish_audio_stream(w, c);
         else
             finish_twin_cat(w, c);
         return 0;

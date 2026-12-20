@@ -5,6 +5,7 @@
  *
  * Record (little endian): "ORRC", version, payload length, payload, CRC-16/XMODEM over everything before it.
  * Payload v1: [0] program mode 20 CAT filter and pass-through bits (radio/modes_d.h, enum modes_d_ts590_pass).
+ * Payload v2: [1] audio stream off (0 = on, anything else = off). A v1 record reads as audio stream on.
  * A newer, longer payload is accepted: the bytes this version knows are read and the rest ignored. */
 #ifndef RRC_SETTINGS_OPENRRC_OPTIONS_H
 #define RRC_SETTINGS_OPENRRC_OPTIONS_H
@@ -17,14 +18,15 @@
 
 enum {
     OPENRRC_OPTIONS_FLASH_ADDR = 0x118000,   /* first sector of the unused gap 0x118000-0x15ffff */
-    OPENRRC_OPTIONS_VERSION = 1,
+    OPENRRC_OPTIONS_VERSION = 2,
     OPENRRC_OPTIONS_HEADER = 6,              /* magic, version, payload length */
-    OPENRRC_OPTIONS_PAYLOAD = 1,             /* payload bytes this version writes */
+    OPENRRC_OPTIONS_PAYLOAD = 2,             /* payload bytes this version writes */
     OPENRRC_OPTIONS_RECORD_MAX = 64          /* longest record read back */
 };
 
 struct openrrc_options {
     uint8_t ts590_pass;   /* program mode 20; 0 = unchanged CAT; mode 18 ignores it */
+    bool audio_off;       /* no audio stream: keep-alive frames only, received audio dropped (rtp_env.audio_off) */
 };
 
 void openrrc_options_defaults(struct openrrc_options *o);

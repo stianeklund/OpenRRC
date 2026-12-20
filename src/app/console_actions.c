@@ -1113,6 +1113,10 @@ static int run(void *ctx, enum console_action action, uint8_t key, const char ar
         }
         break;
     }
+    case CONSOLE_ACTION_RADIO_AUDIO_STREAM:
+        app_audio_off_set(a, !app_audio_off_get(a));
+        emitf(c, "audio stream  %s  (s saves)\n", app_audio_off_get(a) ? "off" : "on");
+        break;
     case CONSOLE_ACTION_RADIO_TS590_PASS_SHOW: ts590_pass_show(c); break;
     case CONSOLE_ACTION_RADIO_TS590_PASS_TOGGLE: case CONSOLE_ACTION_RADIO_TS590_PASS_ALL:
     case CONSOLE_ACTION_RADIO_TS590_PASS_NONE: case CONSOLE_ACTION_RADIO_TS590_PASS_SAVE:
@@ -1229,6 +1233,7 @@ static void hal_state(void *ctx, uint8_t slot, char *out)
             }
             break;
         case CONSOLE_STATE_PANEL: on = c->panel_radio_pin; break;
+        case CONSOLE_STATE_AUDIO_STREAM: on = !app_audio_off_get(a); break;
         case CONSOLE_STATE_RTS_CTS: on = settings_get_number(&a->settings, SETTING_UART0_RTS_CTS) != 0; break;
         default: break;
         }

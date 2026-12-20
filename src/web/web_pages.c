@@ -886,6 +886,34 @@ static unsigned ddns_name_rows(struct html_sink *out, const struct web_snapshot 
     return (unsigned)(sizeof ROWS / sizeof ROWS[0]);
 }
 
+/* OpenRRC option (not in v2.95) on the Advanced page: a form of its own, because the settings form above writes the v2.95 settings
+ * image. It applies at once and goes to the OpenRRC options record. */
+enum { WEB_PAGE_ADVANCED = 3 };
+
+static void put_audio_stream(struct html_sink *out, const struct web_snapshot *snap)
+{
+    html_sink_put(out, "<h2>Audio stream</h2>\n<form id=\"as\"><label for=\"as-v\">Audio stream</label> "
+                       "<select id=\"as-v\">");
+    put_option(out, "0", "On", snap->audio_off == 0);
+    put_option(out, "1", "Off", snap->audio_off != 0);
+    html_sink_put(out, "</select> <button type=\"submit\">Save</button> <span id=\"as-r\" role=\"status\"></span>"
+                       "<p class=\"sub\">Off: this unit sends only a silent keep-alive packet about once a second and does not play the other "
+                       "unit's audio. The call, PTT and serial data go on. For digital modes whose audio does not use this link. "
+                       "Set it on both units. Applies at once and is kept after a restart.</p></form>\n<script>\n");
+    html_sink_put(out, ACTION_JS);
+    html_sink_put(out, "document.getElementById('as').onsubmit = async (e) => {\n"
+                       "  e.preventDefault();\n"
+                       "  const r = document.getElementById('as-r');\n"
+                       "  const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
+                       "  try {\n"
+                       "    const s = (await act('/audio-stream', 'audio-stream', 'audio=' + document.getElementById('as-v').value)).status;\n"
+                       "    if (s === 200) say('Saved.');\n"
+                       "    else if (s === 202) say('Applied, but not saved: it is lost at the next restart.');\n"
+                       "    else say('Error: not applied. Log in again and retry.', true);\n"
+                       "  } catch (_) { say('Error: connection lost.', true); }\n"
+                       "};\n</script>\n");
+}
+
 bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, const struct web_text *text,
                        const char *query)
 {
@@ -951,6 +979,8 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
     if (snap->settings_dirty) {
         html_sink_put(out, "<form method=\"GET\" action=\"apply.htm\"><input type=\"submit\" value=\"Apply changes\"></form>");
     }
+    if (page == WEB_PAGE_ADVANCED && snap->audio_off != WEB_AUDIO_OFF_NONE)
+        put_audio_stream(out, snap);
     if (page == 0) {
         html_sink_put(out, "</body>\r\n");
     }

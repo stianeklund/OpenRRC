@@ -216,6 +216,11 @@ void app_log_hook(void *app, uint8_t tag, const char *text);
  * when the write failed (for example the read-only flash build). */
 uint8_t app_ts590_pass_get(const struct app *a);
 void app_ts590_pass_set(struct app *a, uint8_t bits);
+/* OpenRRC option (not in v2.95), any program mode, both units: "audio stream off". The RTP link then sends only its keep-alive
+ * frame (silence) and drops the peer's audio, while SIP, the data port, radio INFO and PTT flags go on. Like the pass-through
+ * bits, the setter does not write flash. */
+bool app_audio_off_get(const struct app *a);
+void app_audio_off_set(struct app *a, bool off);
 bool app_options_save(struct app *a);
 /* The options as stored in flash now; false (and the defaults in `out`) when there is no valid record. */
 bool app_options_read_stored(struct app *a, struct openrrc_options *out);

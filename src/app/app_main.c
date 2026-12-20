@@ -488,6 +488,17 @@ void app_ts590_pass_set(struct app *a, uint8_t bits)
     a->radio.env.ts590_pass = a->options.ts590_pass;
 }
 
+bool app_audio_off_get(const struct app *a)
+{
+    return a->options.audio_off;
+}
+
+void app_audio_off_set(struct app *a, bool off)
+{
+    a->options.audio_off = off;
+    a->rtp_env.audio_off = off;
+}
+
 bool app_options_save(struct app *a)
 {
     struct settings_flash_hal flash;
@@ -672,6 +683,9 @@ static void boot_options(struct app *a)
     (void)openrrc_options_load(&a->options, &flash);
     a->options.ts590_pass &= MODES_D_TS590_OPTION_MASK;
     a->radio.env.ts590_pass = a->options.ts590_pass;
+    a->rtp_env.audio_off = a->options.audio_off;
+    if (a->options.audio_off)
+        say(a, LOG_TAG(LOG_AUDIO, LOG_INFO), "audio stream off (OpenRRC option)");
     if (a->options.ts590_pass != 0) {
         char line[64];
         (void)fmt_snprintf(line, sizeof line, "mode 20 cat options %02X", (unsigned)a->options.ts590_pass);
@@ -1096,6 +1110,7 @@ void app_poll(struct app *a)
     a->rtp_env.rx_silent = a->mixer.sildet.silent;
     a->rtp_env.log_ptt = a->debug_level != 0;
     a->rtp_env.tx_inhibit = cw_keyer_rx_hold(&a->keyer);
+    a->rtp_env.audio_off = a->options.audio_off;
     trace(a, APP_TRACE_RTP_SEND);
     rtp_send(&a->rtp);
     scheduler_service(&a->sched);

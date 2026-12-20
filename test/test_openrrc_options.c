@@ -56,7 +56,7 @@ static void reset_flash(void)
 
 static void encode_decode_round_trip(void)
 {
-    struct openrrc_options o = {0x2d}, back;
+    struct openrrc_options o = {0x2d, true}, back;
     uint8_t rec[OPENRRC_OPTIONS_RECORD_MAX];
     const size_t n = openrrc_options_encode(&o, rec, sizeof rec);
 
@@ -65,12 +65,26 @@ static void encode_decode_round_trip(void)
     CHECK_EQ_INT(OPENRRC_OPTIONS_VERSION, rec[4]);
     CHECK(openrrc_options_decode(&back, rec, n));
     CHECK_EQ_INT(0x2d, back.ts590_pass);
+    CHECK(back.audio_off);
     CHECK_EQ_INT(0, openrrc_options_encode(&o, rec, n - 1));
 }
 
+/* A record written by the first version (one payload byte): the audio stream stays on. */
+static void decode_accepts_v1_record(void)
+{
+    uint8_t rec[16] = {'O', 'R', 'R', 'C', 1, 1, 0x05};
+    const uint16_t crc = crc16_xmodem(rec, 7);
+    struct openrrc_options back = {0, true};
+
+    rec[7] = (uint8_t)crc;
+    rec[8] = (uint8_t)(crc >> 8);
+    CHECK(openrrc_options_decode(&back, rec, sizeof rec));
+    CHECK_EQ_INT(0x05, back.ts590_pass);
+    CHECK(!back.audio_off);}
+
 static void decode_rejects_damage(void)
 {
-    struct openrrc_options o = {0x01}, back;
+    struct openrrc_options o = {0x01, false}, back;
     uint8_t rec[OPENRRC_OPTIONS_RECORD_MAX];
     const size_t n = openrrc_options_encode(&o, rec, sizeof rec);
 
@@ -96,11 +110,12 @@ static void decode_accepts_longer_payload(void)
     rec[10] = (uint8_t)(crc >> 8);
     CHECK(openrrc_options_decode(&back, rec, sizeof rec));
     CHECK_EQ_INT(0x05, back.ts590_pass);
+    CHECK(back.audio_off);   /* byte 1 = 0xaa */
 }
 
 static void flash_save_and_load(void)
 {
-    struct openrrc_options o = {0x3f}, back = {0x11};
+    struct openrrc_options o = {0x3f, false}, back = {0x11, false};
 
     reset_flash();
     CHECK(!openrrc_options_load(&back, &hal));       /* blank flash: defaults */
@@ -123,7 +138,7 @@ static void flash_save_and_load(void)
 
 static void read_only_flash_reports_failure(void)
 {
-    struct openrrc_options o = {0x01}, back;
+    struct openrrc_options o = {0x01, false}, back;
 
     reset_flash();
     read_only = true;
@@ -135,6 +150,7 @@ static void read_only_flash_reports_failure(void)
 int main(void)
 {
     RUN(encode_decode_round_trip);
+    RUN(decode_accepts_v1_record);
     RUN(decode_rejects_damage);
     RUN(decode_accepts_longer_payload);
     RUN(flash_save_and_load);

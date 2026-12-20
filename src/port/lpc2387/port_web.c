@@ -333,6 +333,17 @@ static bool ts590_pass_set(void *ctx, uint8_t value)
     return !app->flash.read_only && app_options_save(app);
 }
 
+/* OpenRRC option: audio stream off (Advanced page), the same value the console radio menu sets with key 4. */
+static bool audio_off_get(void *ctx) { return app_audio_off_get(self(ctx)->app); }
+
+static bool audio_off_set(void *ctx, bool off)
+{
+    struct app *app = self(ctx)->app;
+
+    app_audio_off_set(app, off);
+    return !app->flash.read_only && app_options_save(app);
+}
+
 static void import_common_checkpoint(void *ctx, const struct settings *s)
 {
     (void)settings_platform_store_save_common(ctx, s);
@@ -389,4 +400,6 @@ void port_web_env_fill(struct web_env *env, struct port_web_ctx *ctx)
     }
     env->ts590_pass_get = ts590_pass_get;
     env->ts590_pass_set = ts590_pass_set;
+    env->audio_off_get = audio_off_get;
+    env->audio_off_set = audio_off_set;
 }

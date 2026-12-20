@@ -89,6 +89,7 @@ enum console_action {
     CONSOLE_ACTION_POWER_SHOW,
     /* radio */
     CONSOLE_ACTION_RADIO_TOGGLE_PANEL, CONSOLE_ACTION_RADIO_TEST_KEYER_ASCII,
+    CONSOLE_ACTION_RADIO_AUDIO_STREAM,      /* OpenRRC option: audio stream on/off (the s key saves it) */
     /* radio, OpenRRC option of program mode 20: CAT filter and pass-through groups (radio/modes_d.h) */
     CONSOLE_ACTION_RADIO_TS590_PASS_SHOW,
     CONSOLE_ACTION_RADIO_TS590_PASS_TOGGLE, /* key 'a'..'g': bit 0..6 (g: the filter) */
@@ -131,6 +132,7 @@ enum console_state {
     CONSOLE_STATE_RTS_CTS = CONSOLE_STATE_TS590_PASS0 + 6,
     CONSOLE_STATE_PIN0,                      /* .. +5: hwtest outputs 1..6 */
     CONSOLE_STATE_CTRL_FILTER = CONSOLE_STATE_PIN0 + 6,   /* program mode 20 option: CAT filtered like mode 18 */
+    CONSOLE_STATE_AUDIO_STREAM,              /* OpenRRC option: on = the RTP audio stream runs */
     CONSOLE_STATE_COUNT
 };
 
