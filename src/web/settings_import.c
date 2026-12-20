@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#include "util/text_find.h"
+
 /* Boundary characters: letters, digits and punctuation, so a
  * quoted boundary keeps its quotes and a space, CR or any control character ends it. */
 static bool is_boundary_char(unsigned char c)
@@ -35,8 +37,8 @@ int settings_import_line(struct settings_import *u, const char *line)
         u->state = SETTINGS_IMPORT_STATE_TYPE;
         break;
     case SETTINGS_IMPORT_STATE_TYPE: {
-        const char *p = strstr(line, "boundary=");
-        if (strstr(line, "Content-Type:") != NULL && p != NULL) {
+        const char *p = text_find(line, "boundary=");
+        if (text_find(line, "Content-Type:") != NULL && p != NULL) {
             capture_boundary(u, p + 9);
             /* Deviation: an empty boundary would end the file at its first byte; wait for another line. */
             if (u->boundary_len > 0) {
@@ -46,12 +48,12 @@ int settings_import_line(struct settings_import *u, const char *line)
         break;
     }
     case SETTINGS_IMPORT_STATE_BOUNDARY:
-        if (strstr(line, u->boundary) != NULL) {
+        if (text_find(line, u->boundary) != NULL) {
             u->state = SETTINGS_IMPORT_STATE_DISPOSITION;
         }
         break;
     case SETTINGS_IMPORT_STATE_DISPOSITION:
-        if (strstr(line, "Content-Disposition: form-data; name=\"SETTINGS\"") != NULL) {
+        if (text_find(line, "Content-Disposition: form-data; name=\"SETTINGS\"") != NULL) {
             u->state = SETTINGS_IMPORT_STATE_BLANK;
         }
         break;

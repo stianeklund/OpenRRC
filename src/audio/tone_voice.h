@@ -43,6 +43,7 @@ struct tone_voice {
     uint8_t fade_in;                 /* samples of fade-in still to apply */
     uint8_t fade_out;                /* samples of fade-out still to apply */
     uint8_t ramp;                    /* fade length in samples = 5 ms */
+    int32_t ramp_unit;               /* 2^31 / ramp: the fade gain of one sample, set with ramp */
     int32_t out;                     /* latest sample, Q31 */
 };
 
@@ -76,6 +77,9 @@ bool tone_voices_playing(const struct tone_voices *t, unsigned slot);
 
 /* Advance both voices by one sample. */
 void tone_voices_step(struct tone_voices *t, struct audio_tone_mix *out);
+
+/* phase / TONE_PHASE_PER_CELL without a divide, for phase below 32768; exported for the test. */
+uint32_t tone_phase_cell(uint32_t phase);
 
 /* The interpolation table, round(32767 * cos(2 * pi * i / 128)) in Q15; exported for the test. */
 int16_t tone_cos_q15(unsigned cell);

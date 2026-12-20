@@ -69,6 +69,7 @@ src/util/ipv4.c
 src/util/fmt.c
 src/util/html_escape.c
 src/util/log_line.c
+src/util/text_find.c
 src/util/text_ring.c
 src/io/adc.c
 src/io/cw_pot.c

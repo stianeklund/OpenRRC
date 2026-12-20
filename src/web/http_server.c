@@ -7,6 +7,7 @@
 
 #include "../util/base64_names.h"
 #include "util/fmt.h"
+#include "util/text_find.h"
 
 static const char HTTP_401_BODY[] =
     "HTTP/1.0 401 Authorization Required\r\n"
@@ -434,8 +435,8 @@ static void upload_feed_line(struct http_server *s, struct http_conn *c, const c
     upload_suspend_call(s);
     switch (u->step) {
     case 1: /* seeking Content-Type / boundary */
-        if (strstr(line, "Content-Type:") && strstr(line, "boundary=")) {
-            const char *b = strstr(line, "boundary=") + 9;
+        if (text_find(line, "Content-Type:") && text_find(line, "boundary=")) {
+            const char *b = text_find(line, "boundary=") + 9;
             /* firmware stops at the first byte that is not alphanumeric or punctuation */
             size_t n = 0;
             while (b[n] > 32 && b[n] < 127 && n < HTTP_BOUNDARY_MAX - 1)
@@ -447,14 +448,14 @@ static void upload_feed_line(struct http_server *s, struct http_conn *c, const c
         }
         break;
     case 2: /* seeking the first boundary line */
-        if (u->boundary_len && strstr(line, u->boundary))
+        if (u->boundary_len && text_find(line, u->boundary))
             u->step = 3;
         break;
     case 3: /* seeking the part's Content-Disposition */
-        if (strstr(line, "name=\"FIRMWARE\"")) {
+        if (text_find(line, "name=\"FIRMWARE\"")) {
             u->is_bootloader = false;
             u->step = 4;
-        } else if (strstr(line, "name=\"BOOTWARE\"")) {
+        } else if (text_find(line, "name=\"BOOTWARE\"")) {
             u->is_bootloader = true;
             u->step = 4;
         }

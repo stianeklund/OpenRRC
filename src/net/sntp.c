@@ -72,14 +72,15 @@ void sntp_tick(struct sntp *s)
     }
 }
 
-/* Days since 1970-01-01 to a civil date (proleptic Gregorian). */
-static void civil_from_days(int64_t days, int64_t *year, unsigned *month, unsigned *day)
+/* Days since 1970-01-01 to a civil date (proleptic Gregorian). 32-bit arithmetic: the days of an NTP time stay within
+ * about -720..49,000, far inside the range, and a 64-bit division would pull libgcc's __divdi3 into the image. */
+static void civil_from_days(int32_t days, int32_t *year, unsigned *month, unsigned *day)
 {
-    int64_t z = days + 719468;
-    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int32_t z = days + 719468;
+    int32_t era = (z >= 0 ? z : z - 146096) / 146097;
     unsigned doe = (unsigned)(z - era * 146097);
     unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    int64_t y = (int64_t)yoe + era * 400;
+    int32_t y = (int32_t)yoe + era * 400;
     unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     unsigned mp = (5 * doy + 2) / 153;
     *day = doy - (153 * mp + 2) / 5 + 1;
@@ -87,19 +88,30 @@ static void civil_from_days(int64_t days, int64_t *year, unsigned *month, unsign
     *year = y + (*month <= 2 ? 1 : 0);
 }
 
-static bool leap_year(int64_t y)
+static bool leap_year(int32_t y)
 {
     return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
 }
 
 struct rtc_time sntp_time_from_ntp(uint32_t ntp_seconds, int8_t zone_hours)
 {
+    /* Unix seconds = ntp_seconds (+ 2^32 in era 1) - SNTP_NTP_TO_UNIX + zone. That needs more than 32 bits, so it is
+     * kept as whole days plus seconds: both offsets split exactly into days and a rest, and the seconds are then
+     * carried into the days with a floor division. Same result as the 64-bit sum without 64-bit division. */
+    enum { DAY_S = 86400, NTP_TO_UNIX_DAYS = 25567, ERA1_DAYS = 49710, ERA1_REST_S = 23296 };
+    _Static_assert((uint32_t)NTP_TO_UNIX_DAYS * DAY_S == SNTP_NTP_TO_UNIX, "1900 to 1970 is a whole number of days");
+    _Static_assert((uint64_t)ERA1_DAYS * DAY_S + ERA1_REST_S == 0x100000000ull, "2^32 s = ERA1_DAYS days + ERA1_REST_S s");
+    int32_t days = (int32_t)(ntp_seconds / DAY_S) - NTP_TO_UNIX_DAYS;
+    int32_t secs = (int32_t)(ntp_seconds % DAY_S) + (int32_t)zone_hours * 3600;
     /* RFC 4330 section 3: a clear top bit means the time is in era 1 (2036-2104) */
-    int64_t era_offset = (ntp_seconds & 0x80000000u) == 0 ? 0x100000000LL : 0;
-    int64_t unix_s = (int64_t)ntp_seconds + era_offset - (int64_t)SNTP_NTP_TO_UNIX + (int64_t)zone_hours * 3600;
-    int64_t days = unix_s >= 0 ? unix_s / 86400 : -((-unix_s + 86399) / 86400);
-    int64_t rem = unix_s - days * 86400;
-    int64_t year;
+    if ((ntp_seconds & 0x80000000u) == 0) {
+        days += ERA1_DAYS;
+        secs += ERA1_REST_S;
+    }
+    const int32_t carry = secs >= 0 ? secs / DAY_S : -((-secs + DAY_S - 1) / DAY_S);
+    days += carry;
+    const int32_t rem = secs - carry * DAY_S;
+    int32_t year;
     unsigned month, day;
     civil_from_days(days, &year, &month, &day);
 
@@ -112,7 +124,7 @@ struct rtc_time sntp_time_from_ntp(uint32_t ntp_seconds, int8_t zone_hours)
     t.hour = (uint8_t)(rem / 3600);
     t.minute = (uint8_t)((rem % 3600) / 60);
     t.second = (uint8_t)(rem % 60);
-    int64_t wd = (days + 4) % 7;          /* 1970-01-01 was a Thursday */
+    int32_t wd = (days + 4) % 7;          /* 1970-01-01 was a Thursday */
     t.weekday = (uint8_t)(wd < 0 ? wd + 7 : wd);
     t.yearday = (uint16_t)(CUM[leap_year(year) ? 1 : 0][month] + day - 1);
     return t;

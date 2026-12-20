@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "util/fmt.h"
+#include "util/text_find.h"
 
 static int hex_value(char c)
 {
@@ -219,7 +220,7 @@ void web_settings_post_init(struct web_settings_post *p)
     memset(p, 0, sizeof(*p));
 }
 
-static bool contains(const char *text, const char *needle) { return strstr(text, needle) != NULL; }
+static bool contains(const char *text, const char *needle) { return text_find(text, needle) != NULL; }
 
 int web_settings_post_line(struct web_settings_post *p, int state, const char *line)
 {
@@ -230,7 +231,7 @@ int web_settings_post_line(struct web_settings_post *p, int state, const char *l
     case WEB_POST_HEADERS: {
         if (contains(line, "Content-Type:") && contains(line, "application/x-www-form-urlencoded"))
             p->saw_urlencoded = true;
-        const char *cl = strstr(line, "Content-Length:");
+        const char *cl = text_find(line, "Content-Length:");
         if (cl != NULL) {
             cl += strlen("Content-Length:");
             while (*cl != '\0' && !is_digit(*cl))

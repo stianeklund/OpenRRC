@@ -93,6 +93,7 @@ add_library(rrc_core STATIC
     src/util/fmt.c
     src/util/html_escape.c
     src/util/log_line.c
+    src/util/text_find.c
     src/util/text_ring.c
     src/io/adc.c
     src/io/rtc_time.c
@@ -171,7 +172,7 @@ foreach(suite boot_app_check xmodem_rx loader_staging serial_loader flash_map ap
 endforeach()
 
 enable_testing()
-foreach(suite ipv4 md5 sip_tables sip_text sip_parse sip_build sip_digest sip_prepare sip_session call_history sip_transport audio_coding rtp winkeyer audio_dsp base64_names radioctrl modes_a modes_b modes_c modes_d adpcm discovery com3_fifo cw_keyer stun udp_cmd audio_mixer i2s_audio_io audio_control uart_com ext_io timers scheduler status_led net_info wifi misc4 iap firmware_image bootloader_update ethernet_phy usb_device usb_cdc hid_cmd radio_modes program_modes peer_announce rtp_ptt_off settings app_main telnet http_server tcp_client dyndns dns_client dns_status web_forms codec_adjust system_info com_debug speech tone_voice ping sntp rtc_time console_fmt fmt log_line text_ring console_menu settings_platform_store openrrc_options settings_access settings_file settings_import settings_export status_page setup_editor egi web_assets web_text web_pages web_golden web_server staging_flash fw_atoi com_pollers spi_expander audio_platform console_actions network_report app_udp_test app_sntp app_ping net_glue app_stun tcp_router)
+foreach(suite ipv4 md5 text_find sip_tables sip_text sip_parse sip_build sip_digest sip_prepare sip_session call_history sip_transport audio_coding rtp winkeyer audio_dsp base64_names radioctrl modes_a modes_b modes_c modes_d adpcm discovery com3_fifo cw_keyer stun udp_cmd audio_mixer i2s_audio_io audio_control uart_com ext_io timers scheduler status_led net_info wifi misc4 iap firmware_image bootloader_update ethernet_phy usb_device usb_cdc hid_cmd radio_modes program_modes peer_announce rtp_ptt_off settings app_main telnet http_server tcp_client dyndns dns_client dns_status web_forms codec_adjust system_info com_debug speech tone_voice ping sntp rtc_time console_fmt fmt log_line text_ring console_menu settings_platform_store openrrc_options settings_access settings_file settings_import settings_export status_page setup_editor egi web_assets web_text web_pages web_golden web_server staging_flash fw_atoi com_pollers spi_expander audio_platform console_actions network_report app_udp_test app_sntp app_ping net_glue app_stun tcp_router)
     rrc_add_suite(${suite} rrc_core)
 endforeach()
 

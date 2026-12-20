@@ -24,13 +24,6 @@ static const int32_t GAIN_Q31[AUDIO_DSP_GAIN_DB_MAX + 1] = {
     34035, 30334, 27035, 24095, 21475,
 };
 
-int32_t audio_dsp_mulshift(int32_t a, int32_t b, unsigned shift)
-{
-    uint64_t product = (uint64_t)((int64_t)a * (int64_t)b);
-    uint32_t round_bit = (uint32_t)((product >> (shift - 1)) & 1u);
-    return (int32_t)((uint32_t)(product >> shift) + round_bit);
-}
-
 int32_t audio_dsp_gain_q31(unsigned db)
 {
     return db <= AUDIO_DSP_GAIN_DB_MAX ? GAIN_Q31[db] : 0;

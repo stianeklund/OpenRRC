@@ -85,6 +85,85 @@ static void test_time_conversion_against_libc(void)
     }
 }
 
+/* The conversion as it was written with 64-bit arithmetic. The firmware now avoids 64-bit division (libgcc's __divdi3);
+ * the results must not change for any NTP value or zone byte. */
+static void reference_civil_from_days(int64_t days, int64_t *year, unsigned *month, unsigned *day)
+{
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    unsigned doe = (unsigned)(z - era * 146097);
+    unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = (int64_t)yoe + era * 400;
+    unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    unsigned mp = (5 * doy + 2) / 153;
+    *day = doy - (153 * mp + 2) / 5 + 1;
+    *month = mp < 10 ? mp + 3 : mp - 9;
+    *year = y + (*month <= 2 ? 1 : 0);
+}
+
+static struct rtc_time reference_time_from_ntp(uint32_t ntp_seconds, int8_t zone_hours)
+{
+    int64_t era_offset = (ntp_seconds & 0x80000000u) == 0 ? 0x100000000LL : 0;
+    int64_t unix_s = (int64_t)ntp_seconds + era_offset - (int64_t)SNTP_NTP_TO_UNIX + (int64_t)zone_hours * 3600;
+    int64_t days = unix_s >= 0 ? unix_s / 86400 : -((-unix_s + 86399) / 86400);
+    int64_t rem = unix_s - days * 86400;
+    int64_t year;
+    unsigned month, day;
+    reference_civil_from_days(days, &year, &month, &day);
+    static const unsigned CUM[2][13] = {{0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334},
+                                        {0, 0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335}};
+    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    struct rtc_time t;
+    t.year = (uint16_t)year;
+    t.month = (uint8_t)month;
+    t.day = (uint8_t)day;
+    t.hour = (uint8_t)(rem / 3600);
+    t.minute = (uint8_t)((rem % 3600) / 60);
+    t.second = (uint8_t)(rem % 60);
+    int64_t wd = (days + 4) % 7;
+    t.weekday = (uint8_t)(wd < 0 ? wd + 7 : wd);
+    t.yearday = (uint16_t)(CUM[leap ? 1 : 0][month] + day - 1);
+    return t;
+}
+
+static bool same_time(const struct rtc_time *a, const struct rtc_time *b)
+{
+    return a->year == b->year && a->month == b->month && a->day == b->day && a->hour == b->hour &&
+           a->minute == b->minute && a->second == b->second && a->weekday == b->weekday && a->yearday == b->yearday;
+}
+
+static void check_against_reference(uint32_t ntp, int8_t zone, unsigned *mismatches)
+{
+    struct rtc_time want = reference_time_from_ntp(ntp, zone);
+    struct rtc_time got = sntp_time_from_ntp(ntp, zone);
+    if (!same_time(&want, &got)) {
+        if (*mismatches < 5)
+            printf("  ntp %lu zone %d: %u-%u-%u %u:%u:%u, reference %u-%u-%u %u:%u:%u\n", (unsigned long)ntp, zone,
+                   got.year, got.month, got.day, got.hour, got.minute, got.second, want.year, want.month, want.day,
+                   want.hour, want.minute, want.second);
+        ++*mismatches;
+    }
+}
+
+/* The whole 32-bit range in steps of 65537 s plus the era and day edges, for the extreme zone bytes and every zone of
+ * -24..24 hours. */
+static void test_conversion_matches_the_64_bit_reference(void)
+{
+    static const uint32_t edges[] = {0u, 1u, 86399u, 86400u, 0x7fffffffu, 0x80000000u, 0x80000001u, 0xffffffffu,
+                                     SNTP_NTP_TO_UNIX - 1u, SNTP_NTP_TO_UNIX, SNTP_NTP_TO_UNIX + 1u};
+    unsigned mismatches = 0;
+    for (int zone = -128; zone <= 127; ++zone) {
+        if (zone > -127 && zone < 126 && (zone < -24 || zone > 24))
+            continue;
+        for (unsigned i = 0; i < sizeof edges / sizeof edges[0]; ++i)
+            for (int d = -2; d <= 2; ++d)
+                check_against_reference(edges[i] + (uint32_t)(d * 3600), (int8_t)zone, &mismatches);
+        for (uint32_t k = 0; k < 65536u; ++k)
+            check_against_reference(k * 65537u, (int8_t)zone, &mismatches);
+    }
+    CHECK_EQ_INT(0, mismatches);
+}
+
 static void test_known_instant(void)
 {
     /* 2026-12-14 09:30:15 UTC = unix 1797240615 -> NTP 4005019815 */
@@ -243,6 +322,7 @@ static void test_open_failure_and_stop(void)
 int main(void)
 {
     RUN(test_time_conversion_against_libc);
+    RUN(test_conversion_matches_the_64_bit_reference);
     RUN(test_known_instant);
     RUN(test_era_one);
     RUN(test_configure_filters_and_logs);

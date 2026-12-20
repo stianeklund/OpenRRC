@@ -8,6 +8,7 @@
 #include "util/firmware_version.h"
 #include "util/fmt.h"
 #include "util/ipv4.h"
+#include "util/text_find.h"
 
 static const char B64_ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -103,12 +104,12 @@ static bool check_http_head(const struct dyndns *d, char *reply, char **body)
 {
     char *p;
 
-    p = strstr(reply, "HTTP/");
+    p = text_find(reply, "HTTP/");
     if (p == NULL) {
         dprint(d, 3, "dyndns: reply has no HTTP status line\n");
         return false;
     }
-    p = strstr(p, "\r\n\r\n");
+    p = text_find(p, "\r\n\r\n");
     if (p == NULL) {
         dprint(d, 3, "dyndns: reply has no body\n");
         return false;
@@ -126,12 +127,12 @@ static bool parse_check_answer(struct dyndns *d, char *reply)
     uint8_t ip[4];
 
     if (!check_http_head(d, reply, &body)) return false;
-    marker = strstr(body, "Current IP Address:");
+    marker = text_find(body, "Current IP Address:");
     if (marker == NULL) {
         dprint(d, 3, "dyndns: reply has no \"Current IP Address\"\n");
         return false;
     }
-    end = strstr(marker, "</body>");
+    end = text_find(marker, "</body>");
     if (end != NULL) *end = '\0';
     /* Like v2.95, any separator between the four numbers is accepted and nothing after the fourth is checked. OpenRRC
      * deliberately differs on odd values: a number above 255 is refused, where v2.95 took 32768..65535 and multiples of
@@ -149,7 +150,7 @@ static bool parse_update_answer(const struct dyndns *d, char *reply)
     char *body;
 
     if (!check_http_head(d, reply, &body)) return false;
-    if (strstr(body, "good") == NULL) {
+    if (text_find(body, "good") == NULL) {
         /* the provider's answer code (badauth, nohost, nochg, ...): its first word */
         char code[16];
         size_t n = 0;

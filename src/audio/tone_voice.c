@@ -25,6 +25,16 @@ int16_t tone_cos_q15(unsigned cell)
     return cell < TONE_COS_POINTS ? COS_Q15[cell] : 0;
 }
 
+/* phase / TONE_PHASE_PER_CELL as a multiply and a shift. With a constant divisor GCC at -Os still calls the library divide,
+ * here twice per sample (quotient and remainder). Exact for every phase below 32768; phase stays below TONE_PHASE_PERIOD. */
+enum { CELL_RECIP = 33555, CELL_RECIP_SHIFT = 23 };
+_Static_assert(TONE_PHASE_PERIOD <= 32768, "the cell reciprocal is exact only below 32768");
+
+uint32_t tone_phase_cell(uint32_t phase)
+{
+    return (phase * CELL_RECIP) >> CELL_RECIP_SHIFT;
+}
+
 static int32_t cos_q31(uint32_t cell)
 {
     return (int32_t)((uint32_t)(uint16_t)COS_Q15[cell] << 16);
@@ -112,22 +122,36 @@ bool tone_voices_playing(const struct tone_voices *t, unsigned slot)
     return slot_ok(slot) && t->voice[slot].active;
 }
 
-/* Table value at (cell, frac): linear interpolation between neighbouring cells. The product of the Q31 cell difference and
- * `frac` needs more than 32 bits on the steep parts of the cosine, so it is formed in 64 bits. */
+/* diff * frac / TONE_PHASE_PER_CELL without overflow, truncated toward zero like a 64-bit division, where diff is the
+ * Q31 difference of two neighbouring cells. The table is Q15 << 16, so diff = d * 2^16 with d the Q15 difference
+ * (|d| <= 1608), and diff * frac / 250 = m * 2^15 / 125 with m = d * frac. With m = q * 125 + r (C division: r has the
+ * sign of m), that is q * 2^15 + r * 2^15 / 125, every term inside 32 bits, and truncating the last term truncates the
+ * sum. A 64-bit division would pull libgcc's __divdi3 into the image; test_tone_voice compares the two for every cell
+ * and frac. */
+static int32_t exact_step(uint32_t cell, uint32_t frac)
+{
+    enum { HALF_CELL = TONE_PHASE_PER_CELL / 2 };
+    _Static_assert(TONE_PHASE_PER_CELL == 2 * HALF_CELL, "the split needs an even cell length");
+    const int32_t m = ((int32_t)COS_Q15[cell + 1] - (int32_t)COS_Q15[cell]) * (int32_t)frac;
+    const int32_t q = m / HALF_CELL;
+    const int32_t r = m % HALF_CELL;
+    return q * 32768 + (r * 32768) / HALF_CELL;
+}
+
+/* Table value at (cell, frac): linear interpolation between neighbouring cells, without overflow (exact_step). */
 static int32_t interpolate(uint32_t cell, uint32_t frac)
 {
     int32_t value = cos_q31(cell);
     if (frac == 0)
         return value;
-    int32_t diff = (int32_t)((uint32_t)cos_q31(cell + 1) - (uint32_t)value);
-    int32_t step = (int32_t)(((int64_t)diff * (int64_t)frac) / TONE_PHASE_PER_CELL);
-    return (int32_t)((uint32_t)value + (uint32_t)step);
+    return (int32_t)((uint32_t)value + (uint32_t)exact_step(cell, frac));
 }
 
 static void begin_step(struct tone_voice *v, unsigned rate_khz)
 {
     unsigned i = v->index;
     v->ramp = (uint8_t)(rate_khz * 5u);
+    v->ramp_unit = (int32_t)(0x80000000u / v->ramp);   /* once per step: the fade samples need no division */
     v->phase_step = (uint16_t)(((uint32_t)v->freq_hz[i] << 5) / rate_khz);
     v->remaining = (uint32_t)v->duration_ms[i] * rate_khz;
     v->level_now = v->level[i];
@@ -139,17 +163,16 @@ static void begin_step(struct tone_voice *v, unsigned rate_khz)
     v->fade_out = continues ? 0 : v->ramp;
 }
 
-static int32_t apply_ramp(int32_t sample, uint8_t ramp, unsigned steps)
+static int32_t apply_ramp(int32_t sample, int32_t unit, unsigned steps)
 {
-    int32_t unit = (int32_t)(0x80000000u / ramp);
     return audio_dsp_mulshift(sample, (int32_t)((uint32_t)unit * steps), 31);
 }
 
 static void voice_step(struct tone_voice *v, unsigned rate_khz)
 {
     if (v->remaining != 0) {
-        v->cell = v->phase / TONE_PHASE_PER_CELL;
-        v->cell_frac = v->phase % TONE_PHASE_PER_CELL;
+        v->cell = tone_phase_cell(v->phase);
+        v->cell_frac = v->phase - v->cell * TONE_PHASE_PER_CELL;
         --v->remaining;
     } else {
         if (v->index >= v->count) {
@@ -168,20 +191,25 @@ static void voice_step(struct tone_voice *v, unsigned rate_khz)
 
     uint32_t next = (uint32_t)v->phase + v->phase_step;
     next &= 0xffffu;
-    v->phase = (uint16_t)(next >= TONE_PHASE_PERIOD ? next % TONE_PHASE_PERIOD : next);
+    /* next % TONE_PHASE_PERIOD without a divide: next is below 65536, at most two periods over */
+    if (next >= 2u * TONE_PHASE_PERIOD)
+        next -= 2u * TONE_PHASE_PERIOD;
+    else if (next >= TONE_PHASE_PERIOD)
+        next -= TONE_PHASE_PERIOD;
+    v->phase = (uint16_t)next;
 
     sample = audio_dsp_mulshift(sample, audio_dsp_gain_q31(v->level_now), 31);
 
     if (v->remaining >= v->ramp && !v->hold) {
         if (v->fade_in != 0) {
-            sample = apply_ramp(sample, v->ramp, (unsigned)(v->ramp - v->fade_in));
+            sample = apply_ramp(sample, v->ramp_unit, (unsigned)(v->ramp - v->fade_in));
             --v->fade_in;
         }
     } else {
         unsigned left = 0;
         if (v->fade_out != 0)
             left = --v->fade_out;
-        sample = apply_ramp(sample, v->ramp, left);
+        sample = apply_ramp(sample, v->ramp_unit, left);
     }
     v->out = sample;
 }

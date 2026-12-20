@@ -11,8 +11,15 @@
 #include <stdint.h>
 
 /* (a * b) >> shift, rounded half up, result truncated to 32 bits. This is the
- * only multiply primitive of the audio DSP. Valid for shift 1..32. */
-int32_t audio_dsp_mulshift(int32_t a, int32_t b, unsigned shift);
+ * only multiply primitive of the audio DSP. Valid for shift 1..32.
+ * Inline so that a constant shift (every caller passes 31, several times per sample in the I2S interrupt) compiles to a
+ * multiply and a few shifts. Out of line, the variable shift costs two libgcc 64-bit shift calls on ARM7. */
+static inline int32_t audio_dsp_mulshift(int32_t a, int32_t b, unsigned shift)
+{
+    uint64_t product = (uint64_t)((int64_t)a * (int64_t)b);
+    uint32_t round_bit = (uint32_t)((product >> (shift - 1)) & 1u);
+    return (int32_t)((uint32_t)(product >> shift) + round_bit);
+}
 
 /* Gain in -1 dB steps as a Q31 factor: round(2^31 * 10^(-db/20)), saturated at
  * INT32_MAX. The table has 101 entries; larger `db` returns 0. */

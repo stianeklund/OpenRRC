@@ -183,6 +183,63 @@ static void test_interpolation_does_not_overflow(void)
     CHECK(steep > 0);                    /* the walk does visit positions where a 32-bit product would wrap */
 }
 
+/* The interpolation is computed in 32 bits. It must equal the 64-bit division of the oracle
+ * at every table position: a rate of 32 "kHz" makes a 1 Hz tone advance one phase unit per sample, so 32000 samples
+ * between the fades visit every (cell, frac) pair once. */
+static void test_exact_interpolation_every_phase(void)
+{
+    struct tone_voices t;
+    tone_voices_init(&t);
+    t.rate_khz = 32;
+    struct audio_tone_note n = {1, 0, 1100};
+    tone_voices_start(&t, TONE_SLOT_LOCAL, &n, 1);
+    struct audio_tone_mix m;
+    unsigned checked = 0;
+    for (unsigned k = 0; k < 32200u; ++k) {
+        tone_voices_step(&t, &m);
+        if (k < 200)
+            continue;                    /* fade-in */
+        unsigned phase = k % 32000u;
+        CHECK_EQ_INT(gained(oracle_interp(phase / 250u, phase % 250u), 0), m.local);
+        ++checked;
+    }
+    CHECK_EQ_INT(32000, checked);
+}
+
+/* The cell is computed with a multiply instead of a divide; it must equal the division for every phase it can see. */
+static void test_phase_cell_matches_the_division(void)
+{
+    for (uint32_t phase = 0; phase < 32768u; ++phase) {
+        if (tone_phase_cell(phase) != phase / 250u) {
+            CHECK_EQ_INT((int)(phase / 250u), (int)tone_phase_cell(phase));
+            return;
+        }
+    }
+}
+
+/* A phase step above one period (15 kHz at 8 kHz: 60000 units per sample) makes the sum pass two periods; the wrap must
+ * still be the remainder of the division. */
+static void test_phase_wrap_over_two_periods(void)
+{
+    struct tone_voices t;
+    tone_voices_init(&t);
+    struct audio_tone_note n = {15000, 0, 50};
+    tone_voices_start(&t, TONE_SLOT_LOCAL, &n, 1);
+    struct audio_tone_mix m;
+    const uint32_t step = (15000u << 5) / 8u;
+    uint32_t phase = 0;
+    unsigned wrapped_twice = 0;
+    for (unsigned k = 0; k < 400u; ++k) {
+        tone_voices_step(&t, &m);
+        if (k >= 40u && k < 360u)        /* between the 5 ms fades */
+            CHECK_EQ_INT(gained(oracle_interp(phase / 250u, phase % 250u), 0), m.local);
+        const uint32_t next = (phase + step) & 0xffffu;
+        wrapped_twice += next >= 64000u;
+        phase = next % 32000u;
+    }
+    CHECK(wrapped_twice > 0);
+}
+
 static void test_remote_voice_is_independent(void)
 {
     struct tone_voices t;
@@ -293,11 +350,14 @@ static void test_count_is_clamped(void)
 int main(void)
 {
     RUN(test_table_is_the_rounded_cosine);
+    RUN(test_phase_cell_matches_the_division);
+    RUN(test_phase_wrap_over_two_periods);
     RUN(test_single_step_envelope);
     RUN(test_duration_is_samples_plus_one_at_other_rates);
     RUN(test_phase_step_and_stale_first_cell);
     RUN(test_pause_and_chaining);
     RUN(test_interpolation_does_not_overflow);
+    RUN(test_exact_interpolation_every_phase);
     RUN(test_remote_voice_is_independent);
     RUN(test_restart_and_bad_arguments);
     RUN(test_limit_and_release);
