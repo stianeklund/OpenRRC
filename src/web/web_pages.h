@@ -43,8 +43,9 @@ struct web_profile_entry {
 
 enum { WEB_TS590_PASS_NONE = 0xff };   /* above every pass-through value (enum modes_d_ts590_pass) */
 
-/* Everything a page prints. The status and system-info structs point into the string arrays that follow
- * them (web_snapshot_link_strings repairs the pointers after a copy). */
+/* Everything a page prints. The status struct points into the string arrays that follow it
+ * (web_snapshot_link_strings repairs the pointers after a copy). The system-info strings are not copied:
+ * web_env.system_info hands out text that stays valid while a page is served (web_server.h). */
 struct web_snapshot {
     struct settings settings;
     bool is_panel;
@@ -58,7 +59,6 @@ struct web_snapshot {
     struct status_page_input status;
     char status_dns[64], status_profile[32], status_external_ip[48], status_nat[32], status_quality[24], status_agent[48];
     struct system_info_data info;
-    char info_compiler[32], info_build[48], info_openrrc[24], info_wifi[40];
 
     bool wifi_present;
     size_t wifi_count;

@@ -779,12 +779,12 @@ static void test_twin_cat_page_and_menu(void)
 
     f = alloc_pass_fake(MODES_D_TS590_PASS_SMETER | MODES_D_TS590_PASS_STATUS);
     get(f, 0, "/twin-cat.htm", NULL);
-    CHECK(strstr(answer(f, 0), "value=\"1\" checked> S-meter") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"2\"> RF gain") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"4\" checked> Status") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"32\"> Errors") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"1\" checked> <b>S-meter") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"2\"> <b>RF gain") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"4\" checked> <b>Status") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"32\"> <b>Errors") != NULL);
     CHECK(strstr(answer(f, 0), "const act = ") != NULL);
-    CHECK(strstr(answer(f, 0), "value=\"64\"> Filter") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"64\"> <b>Filter CAT traffic") != NULL);
     settings_set_number(&f->settings, SETTING_MODE, MODES_D_TS590);   /* mode 18 does not use the option: no menu entry */
     get(f, 1, "/left.htm", NULL);
     CHECK(strstr(answer(f, 1), "twin-cat.htm") == NULL);
@@ -793,7 +793,7 @@ static void test_twin_cat_page_and_menu(void)
     f = alloc_pass_fake(MODES_D_CTRL_FILTER | MODES_D_TS590_PASS_SMETER);
     settings_set_number(&f->settings, SETTING_MODE, MODES_D_CTRL);
     get(f, 0, "/twin-cat.htm", NULL);
-    CHECK(strstr(answer(f, 0), "value=\"64\" checked> Filter") != NULL);
+    CHECK(strstr(answer(f, 0), "value=\"64\" checked> <b>Filter CAT traffic") != NULL);
     CHECK(strstr(answer(f, 0), "data-keep") == NULL);
     get(f, 1, "/left.htm", NULL);
     CHECK(strstr(answer(f, 1), "twin-cat.htm") != NULL);

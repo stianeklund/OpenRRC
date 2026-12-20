@@ -40,7 +40,9 @@
 #define MEM_SIZE 18432
 #define PBUF_POOL_SIZE 25
 #define PBUF_POOL_BUFSIZE 400
-#define ARP_TABLE_SIZE 20
+/* Deviation: v2.95 has 20 ARP entries. Off-subnet destinations share the gateway's entry. If a full table
+ * evicts an entry, the next send to that neighbor may need another ARP exchange. 8 entries save 240 B of main RAM. */
+#define ARP_TABLE_SIZE 8
 
 /* Pool counts: SIP/RTP/radio/antenna/discovery/STUN sockets + DNS + DHCP + the SNTP socket while it waits = 9 UDP pcbs, one more for a console UDP test
  * socket; one raw pcb (ping); the application has few TCP connections. */

@@ -53,6 +53,8 @@ struct web_env {
     struct web_text text;                   /* row captions and option lists of the setup pages */
     const struct web_profile_ops *profile_ops;
 
+    /* The strings it sets (compiler, build stamp, build ID, Wi-Fi network) are kept by reference in the snapshot, so
+     * they must stay valid and unchanged until the page is served: constants, or storage that outlives the request. */
     void (*system_info)(void *ctx, struct system_info_data *out);
     void (*status)(void *ctx, struct status_page_input *out);
     /* Fills up to `max` results; returns the count, or -1 when there is no Wi-Fi module. */

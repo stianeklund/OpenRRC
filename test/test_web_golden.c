@@ -89,10 +89,16 @@ static struct web_snapshot *worst_snapshot(bool panel)
     memset(in->dns, 255, 4);
     in->link_up = true;
     in->web_port = UINT16_MAX;
-    fill(snap->info_compiler, sizeof snap->info_compiler);
-    fill(snap->info_build, sizeof snap->info_build);
-    fill(snap->info_openrrc, sizeof snap->info_openrrc);
-    fill(snap->info_wifi, sizeof snap->info_wifi);
+    /* The snapshot keeps these strings by reference; the lengths are the ones the port can print. */
+    static char compiler[32], build[48], openrrc[24], wifi[40];
+    fill(compiler, sizeof compiler);
+    fill(build, sizeof build);
+    fill(openrrc, sizeof openrrc);
+    fill(wifi, sizeof wifi);
+    in->compiler = compiler;
+    in->build_stamp = build;
+    in->openrrc_build = openrrc;
+    in->wifi_network = wifi;
 
     struct status_page_input *st = &snap->status;
     st->is_panel = panel;
@@ -289,7 +295,7 @@ static void test_info_page(void)
 {
     struct web_snapshot *snap = worst_snapshot(false);
     check_page("info_worst.htm", build_info, snap);
-    snap->info_openrrc[0] = '\0';                /* no build ID: the stock rows */
+    snap->info.openrrc_build = "";              /* no build ID: the stock rows */
     check_page("info_no_build_id.htm", build_info, snap);
     free(snap);
 }

@@ -125,11 +125,7 @@ static void snapshot_info(struct web_server *w, struct web_snapshot *snap)
     if (w->env.system_info == NULL) {
         return;
     }
-    w->env.system_info(w->env.ctx, &snap->info);
-    copy_text(snap->info_compiler, sizeof snap->info_compiler, snap->info.compiler);
-    copy_text(snap->info_build, sizeof snap->info_build, snap->info.build_stamp);
-    copy_text(snap->info_openrrc, sizeof snap->info_openrrc, snap->info.openrrc_build);
-    copy_text(snap->info_wifi, sizeof snap->info_wifi, snap->info.wifi_network);
+    w->env.system_info(w->env.ctx, &snap->info);   /* its strings are kept by reference (web_server.h) */
 }
 
 /* Answers that print nothing of the unit state: they need no snapshot slot and are never refused for lack of one. */

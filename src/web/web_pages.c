@@ -28,10 +28,6 @@ void web_snapshot_link_strings(struct web_snapshot *snap)
     st->nat_type_name = snap->status_nat;
     st->audio_quality_name = snap->status_quality;
     st->peer_agent = snap->status_agent;
-    snap->info.compiler = snap->info_compiler;
-    snap->info.build_stamp = snap->info_build;
-    snap->info.openrrc_build = snap->info_openrrc;
-    snap->info.wifi_network = snap->info_wifi;
 }
 
 /* ---- document frame -------------------------------------------------------------------------------- */
@@ -449,46 +445,65 @@ void web_page_device_role(struct html_sink *out, const struct web_snapshot *snap
 
 /* OpenRRC option page of program mode 20 (not in v2.95): one checkbox per bit of enum modes_d_ts590_pass, bit i is 1 << i. The value
  * applies at once and goes to the OpenRRC options record, not to the v2.95 settings image. Mode 18 does not read it. */
-static const char *const TWIN_CAT_GROUPS[] = {
-    "S-meter: SM readings pass as SM, not as RF gain",
-    "RF gain: RG replies pass (on the control unit only with S-meter)",
-    "Status: IF replies and the radio's power state (PS) pass",
-    "Read-only: ID BY FV MR XI VS3 VS4 replies and bare queries pass",
-    "Queries: bare RA; RM; PA; from the controller stay unchanged",
-    "Errors: ?; from the radio reaches the controller",
-    "Filter: run the mode 18 twin filter, with the groups above; off: CAT passes unchanged and the groups do nothing",
+static const struct {
+    const char *name;
+    const char *what;
+} TWIN_CAT_GROUPS[] = {
+    {"S-meter", "SM readings stay SM instead of being turned into RF gain."},
+    {"RF gain", "RG replies pass. On the control unit this works only together with S-meter."},
+    {"Status", "IF replies and the radio's power state (PS) pass."},
+    {"Read-only", "Replies to ID, BY, FV, MR, XI, VS3 and VS4 pass, and so do bare queries from the controller."},
+    {"Queries", "Bare RA; RM; and PA; queries from the controller stay unchanged."},
+    {"Errors", "A ?; reply from the radio reaches the controller."},
 };
-_Static_assert(sizeof TWIN_CAT_GROUPS / sizeof TWIN_CAT_GROUPS[0] == 7 && MODES_D_CTRL_FILTER == 1u << 6, "one row per bit");
+_Static_assert(sizeof TWIN_CAT_GROUPS / sizeof TWIN_CAT_GROUPS[0] == 6 && MODES_D_CTRL_FILTER == 1u << 6, "one row per bit");
 
 void web_page_twin_cat(struct html_sink *out, const struct web_snapshot *snap)
 {
-    frame_open(out, &FRESH);
-    html_sink_put(out, "<h3>Kenwood CAT controller</h3>\n"
-                       "<p>Program mode 20 options. CAT passes unchanged unless Filter is on; with Filter each group lets one kind "
-                       "of radio reply through the TS-590 twin filter. Same value on both units. Mode 18 does not use them.</p>\n");
+    static const struct frame f = {NO_CACHE, true, false, "CAT controller"};
+    frame_open(out, &f);
+    html_sink_put(out, "<main class=\"overview\"><h1>CAT controller</h1>"
+                       "<p class=\"desc\">Settings for program mode 20, which passes Kenwood CAT between a CAT controller and the radio. "
+                       "Set the same values on both units. Program mode 18 ignores them.</p>\n");
     if (snap->ts590_pass == WEB_TS590_PASS_NONE) {
-        html_sink_put(out, "<p>Not available on this unit.</p>\n");
-        frame_close(out, &FRESH);
+        html_sink_put(out, "<p>Not available on this unit.</p></main>\n");
+        frame_close(out, &f);
         return;
     }
-    html_sink_put(out, "<form id=\"tc\">\n");
+    /* The filter box comes first: the script enables the group boxes only while it is checked. */
+    html_sink_put(out, "<form id=\"tc\"><div class=\"acc pair\">\n<section><h2>CAT filter</h2><p>");
+    html_sink_printf(out, "<label><input type=\"checkbox\" value=\"%u\"%s> <b>Filter CAT traffic</b></label><br>",
+                     (unsigned)MODES_D_CTRL_FILTER, (snap->ts590_pass & MODES_D_CTRL_FILTER) ? " checked" : "");
+    html_sink_put(out, "<span class=\"sub\">Off: CAT passes between the controller and the radio unchanged. "
+                       "On: it runs through the TS-590 twin filter, which rewrites some commands and replies. "
+                       "The groups on the right let selected kinds through that filter untouched.</span></p></section>\n"
+                       "<section><h2>Let through the filter</h2>\n");
     for (unsigned i = 0; i < sizeof TWIN_CAT_GROUPS / sizeof TWIN_CAT_GROUPS[0]; ++i) {
-        html_sink_printf(out, "<label><input type=\"checkbox\" value=\"%u\"%s> %s</label><br>\n", 1u << i,
-                         (snap->ts590_pass >> i) & 1u ? " checked" : "", TWIN_CAT_GROUPS[i]);
+        html_sink_printf(out, "<p><label><input type=\"checkbox\" value=\"%u\"%s> <b>%s</b></label><br><span class=\"sub\">%s</span></p>\n",
+                         1u << i, (snap->ts590_pass >> i) & 1u ? " checked" : "", TWIN_CAT_GROUPS[i].name, TWIN_CAT_GROUPS[i].what);
     }
-    html_sink_put(out, "<button>Save</button> <span id=\"tc-r\" role=\"status\"></span></form>\n<script>\n");
+    html_sink_put(out, "<p class=\"sub\">These apply only while the filter is on.</p></section></div>\n"
+                       "<p><button>Save</button> <span id=\"tc-r\" role=\"status\"></span></p></form></main>\n<script>\n");
     html_sink_put(out, ACTION_JS);
     html_sink_put(out, "const f = document.getElementById('tc');\n"
+                       "const box = f.querySelectorAll('input');\n"
+                       "const sync = () => box.forEach((b) => { if (b !== box[0]) b.disabled = !box[0].checked; });\n"
+                       "box[0].onchange = sync;\n"
+                       "sync();\n"
                        "f.onsubmit = async (e) => {\n"
                        "  e.preventDefault();\n"
                        "  let v = 0;\n"
-                       "  f.querySelectorAll('input').forEach((b) => { if (b.checked) v |= b.value; });\n"
+                       "  box.forEach((b) => { if (b.checked) v |= b.value; });\n"
                        "  const r = document.getElementById('tc-r');\n"
-                       "  try { r.textContent = (await act('/twin-cat', 'twin-cat', 'pass=' + (v < 16 ? '0' : '') + "
-                       "v.toString(16).toUpperCase())).statusText; }\n"
-                       "  catch (_) { r.textContent = 'Connection lost'; }\n"
+                       "  const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
+                       "  try {\n"
+                       "    const s = (await act('/twin-cat', 'twin-cat', 'pass=' + (v < 16 ? '0' : '') + v.toString(16).toUpperCase())).status;\n"
+                       "    if (s === 200) say('Saved.');\n"
+                       "    else if (s === 202) say('Applied, but not saved: it is lost at the next restart.');\n"
+                       "    else say('Error: not applied. Log in again and retry.', true);\n"
+                       "  } catch (_) { say('Error: connection lost.', true); }\n"
                        "};\n</script>\n");
-    frame_close(out, &FRESH);
+    frame_close(out, &f);
 }
 
 void web_page_status(struct html_sink *out, const struct web_snapshot *snap)

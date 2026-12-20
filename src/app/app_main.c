@@ -663,15 +663,6 @@ static bool boot_factory_reset(struct app *a)
     return true;
 }
 
-static void copy_web_credentials(struct app *a)
-{
-    static const enum settings_id ids[4] = {SETTING_WEBUSR1, SETTING_WEBPWD1, SETTING_WEBUSR2, SETTING_WEBPWD2};
-
-    for (unsigned i = 0; i < 4; ++i) {
-        (void)fmt_snprintf(a->web_cred[i], sizeof a->web_cred[i], "%s", settings_get_string(&a->settings, ids[i]));
-    }
-}
-
 /* OpenRRC options record (not in v2.95): read at boot; a missing record keeps the v2.95 behaviour. */
 static void boot_options(struct app *a)
 {
@@ -701,7 +692,6 @@ static void boot_settings(struct app *a)
     a->uart[UART_ID_3].usb_flag = num8(a, SETTING_COM2_USB) != 0;
     for (unsigned i = 0; i < UART_ID_COUNT; ++i)
         a->uart[i].control_panel = control_panel(a);
-    copy_web_credentials(a);
     a->sip_own_host[0] = '\0';
     settings_clear_sip_boot_names(&a->settings);
     boot_options(a);

@@ -96,7 +96,6 @@ struct app {
     bool identity_changed;          /* the next settings save also writes the backup record and trusts identity edits (console sys menu &, USB identity write) */
     uint8_t debug_level;            /* changed by the console */
     struct settings settings;
-    char web_cred[4][17];           /* web user/password copies, NUL padded */
     struct app_com_function com_function[3];   /* COM1, COM2, COM3 payload-handling setup */
     struct com_pollers com_pollers;            /* the receive side of those functions */
 
