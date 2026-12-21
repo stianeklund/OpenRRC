@@ -20,7 +20,11 @@ enum {
     RTP_HOLD_TICKS = 10,        /* tx keep-alive interval while audio is not needed */
     RTP_RX_ACTIVITY_TICKS = 3,
     RTP_RX_TIMEOUT_TICKS = 60,
-    RTP_TX_SSRC = 0x12345678u
+    RTP_TX_SSRC = 0x12345678u,
+    RTP_LONG_GAP_MS = 500,      /* stats: an arrival gap above this inside a continuous stream counts as a long gap */
+    RTP_DELAY_WINDOW_MS = 2000, /* stats: the delay baseline is the lowest transit time of the last one to two windows */
+    RTP_LOST_WINDOW = 32,       /* stats: a packet counted lost that arrives at most this far behind is taken off rx_lost */
+    RTP_QUEUE_MIN_UNSET = 0xff  /* queue_min before any playout occurred */
 };
 
 /* Frame flags, byte 13. */
@@ -59,6 +63,9 @@ struct rtp_hal {
     /* Block (true) or restore (false) the audio interrupt, which runs rtp_playout_next and rtp_tx_acquire, while the main loop
      * changes the jitter queue or takes the ready tx buffer. Sections nest. May be NULL. */
     void (*audio_lock)(void *ctx, bool locked);
+    /* Free-running 1 ms clock (wraps) for the delay statistics, read when the main loop handles a datagram: arrival times
+     * include the main loop's latency and have 1 ms resolution. May be NULL (no delay statistics). */
+    uint32_t (*now_ms)(void *ctx);
 };
 
 /* Settings and radio state read at call time. The owner updates it; rtp_disable() clears ptt_state. */
@@ -90,6 +97,30 @@ struct rtp_frame {
     uint16_t len;
 };
 
+/* Receive and playout statistics (instrumentation only: nothing here changes what is queued or played). A stream is
+ * continuous while each packet's timestamp advances by exactly (sequence step x frames per packet) from the newest packet
+ * before it; any other step (RFC 3550 DTX, the v2.95 keep-alive, which steps the sequence but not the timestamp, a new SSRC or
+ * a format change) starts a new burst. */
+struct rtp_stats {
+    uint32_t rx_packets;        /* audio datagrams handed to the queue (not counted while audio_off) */
+    uint32_t rx_lost;           /* sequence numbers skipped in a continuous stream that never arrived */
+    uint32_t rx_reordered;      /* queued ahead of a packet already in the queue */
+    uint32_t rx_late;           /* dropped: behind the last played packet */
+    uint32_t rx_dup;            /* dropped: already queued */
+    uint32_t rx_overflow;       /* dropped: queue full or no free buffer */
+    uint32_t rx_resync;         /* new bursts after the first (see above) */
+    uint32_t rx_long_gap;       /* continuous packets that arrived more than RTP_LONG_GAP_MS after the one before */
+    uint32_t rx_underrun;       /* the queue ran empty while the stream went on (empty at the end of a burst is not counted) */
+    uint32_t rx_main_stall;     /* the audio interrupt asked again before the main loop popped the frame: a frame replayed */
+    uint32_t delay_cur_ms;      /* transit time of the newest continuous packet above the baseline (RTP_DELAY_WINDOW_MS) */
+    uint32_t delay_max_ms;      /* highest delay_cur_ms */
+    uint16_t rx_frames;         /* sample frames per packet of the current burst */
+    uint8_t rx_rate_khz;        /* sample rate of the current burst in kHz, 0 = unknown payload type */
+    uint8_t queue_min;          /* lowest queue length at playout while the stream went on (RTP_QUEUE_MIN_UNSET = none) */
+    uint8_t queue_max;          /* highest queue length after queueing */
+    bool delay_valid;           /* a burst with a known rate has started and now_ms is set */
+};
+
 struct rtp {
     struct rtp_hal hal;
     struct rtp_env *env;
@@ -112,6 +143,7 @@ struct rtp {
     uint32_t rx_ssrc;
     bool rx_ssrc_changed;
     uint16_t last_seq;
+    bool last_seq_valid;  /* a frame has been played since rtp_enable (set by the audio interrupt) */
     uint8_t queue_len;
     bool pop_pending;
     bool prebuffering;
@@ -121,6 +153,20 @@ struct rtp {
     /* Watchdog counters set on every accepted frame; the session timer decrements them. */
     uint8_t rx_activity;
     uint8_t rx_timeout;
+
+    /* Statistics. The audio interrupt writes stats.rx_main_stall, play_min and play_drained; the main loop the rest. */
+    struct rtp_stats stats;
+    bool play_drained;          /* playout found the queue empty after playing; classified at the next packet */
+    uint8_t play_min;           /* lowest queue length at playout since the last classified packet */
+    bool rx_track_valid;
+    uint16_t rx_track_seq;      /* newest packet of the burst */
+    uint32_t rx_track_ts;
+    uint32_t rx_track_ms;
+    uint32_t rx_lost_mask;      /* bit k: rx_track_seq - 1 - k was counted lost */
+    uint32_t delay_ts0;         /* reference packet of the current delay window: timestamp and arrival time */
+    uint32_t delay_ms0;
+    int32_t delay_min_prev;     /* lowest relative transit time of the previous and of the current window */
+    int32_t delay_min_cur;
 };
 
 void rtp_init(struct rtp *r, const struct rtp_hal *hal, struct rtp_env *env);
@@ -160,5 +206,9 @@ void rtp_send(struct rtp *r);
 
 /* Decrement the keep-alive hold counter (once per console tick). */
 void rtp_hold_tick(struct rtp *r);
+
+/* Copy or clear the statistics. Main loop only: both block the audio interrupt. rtp_enable() also clears them. */
+void rtp_stats_snapshot(const struct rtp *r, struct rtp_stats *out);
+void rtp_stats_reset(struct rtp *r);
 
 #endif

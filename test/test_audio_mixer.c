@@ -47,7 +47,7 @@ static void h_log(void *c, uint8_t tag, const char *t)
 
 static void setup(int coding_number, unsigned packet_ms, unsigned rate_khz, bool stereo, bool rtp_open)
 {
-    struct rtp_hal rh = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_rlog, NULL, NULL};
+    struct rtp_hal rh = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_rlog, NULL, NULL, NULL};
     struct audio_mixer_hal mh = {NULL, h_play, h_record, h_tones, h_log};
 
     memset(&env, 0, sizeof env);
@@ -404,7 +404,7 @@ static void loopback_all_codings(void)
             pkt[0] = 0x80;
             pkt[11] = 1;
 
-            struct rtp_hal rh = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_rlog, NULL, NULL};
+            struct rtp_hal rh = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_rlog, NULL, NULL, NULL};
             struct audio_mixer_hal mh = {NULL, NULL, NULL, NULL, NULL};
             struct audio_mixer rxm;
             memset(&env, 0, sizeof env);

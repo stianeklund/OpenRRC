@@ -68,11 +68,18 @@ static void report_reset_trace(const struct app *a)
     say(a, kind != 0 ? SYS_ERROR : SYS_INFO, line);
 }
 
-static void trace(const struct app *a, uint16_t where)
+/* Every main-loop step and scheduler task passes here first: the platform records the step (reset trace), and the step
+ * times are measured from it (loop_timing.h). */
+static void trace_hook(void *c, uint16_t where)
 {
+    struct app *a = c;
+
+    loop_timing_mark(&a->loop, where, *(const volatile uint32_t *)&a->uptime_ms, where == APP_TRACE_RTP_SEND);
     if (a->hw->system.trace != NULL)
         a->hw->system.trace(a->hw->system.ctx, where);
 }
+
+static void trace(struct app *a, uint16_t where) { trace_hook(a, where); }
 
 static void sayf2(const struct app *a, uint8_t tag, const char *fmt, unsigned long v1, unsigned long v2)
 {
@@ -308,6 +315,12 @@ static void rtp_audio_lock(void *c, bool locked)
 
     if (a->hw->audio.irq_mask != NULL)
         a->hw->audio.irq_mask(a->hw->audio.ctx, locked);
+}
+
+/* uptime_ms is counted by the TIMER2 interrupt: read it once, as a volatile word. */
+static uint32_t rtp_now_ms(void *c)
+{
+    return *(const volatile uint32_t *)&((const struct app *)c)->uptime_ms;
 }
 
 static void rtp_remote_ptt(void *c, enum rtp_rx_ptt state)
@@ -579,8 +592,8 @@ void app_init(struct app *a, const struct platform_hal *hw)
     memset(a, 0, sizeof *a);
     a->hw = hw;
     scheduler_init(&a->sched);
-    a->sched.trace = hw->system.trace;
-    a->sched.trace_ctx = hw->system.ctx;
+    a->sched.trace = trace_hook;
+    a->sched.trace_ctx = a;
     wire_scheduler(a);
     uart_port_init(&a->uart[UART_ID_0], UART_ID_0, uart_hw(a, UART_ID_0), a->uart_rings.com1_rx, a->uart_rings.com1_tx);
     uart_port_init(&a->uart[UART_ID_2], UART_ID_2, uart_hw(a, UART_ID_2), a->uart_rings.com0_rx, a->uart_rings.com0_tx);
@@ -851,7 +864,7 @@ static void boot_radio(struct app *a)
 static void boot_rtp(struct app *a)
 {
     struct rtp_hal hal = {a, rtp_open, rtp_close, rtp_send_udp, rtp_remote_ptt, rtp_link_ok, app_log_hook, rtp_ptt_clear,
-                          rtp_audio_lock};
+                          rtp_audio_lock, rtp_now_ms};
 
     a->rtp_env.control_panel = control_panel(a);
     a->rtp_env.mode = num8(a, SETTING_MODE);

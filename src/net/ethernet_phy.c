@@ -453,6 +453,7 @@ enum eth_status eth_rx_peek(struct eth_phy *e, struct eth_rx_slot *slot, struct 
     consume = rd(e, ETH_REG_RX_CONSUME_INDEX);
     if (produce >= ETH_RING_SIZE || consume >= ETH_RING_SIZE) return ETH_ERR_INVALID;
     if (produce == consume) return ETH_OK;
+    if ((produce + ETH_RING_SIZE - consume) % ETH_RING_SIZE == ETH_RING_SIZE - 1u) ++e->counters.rx_ring_full;
 
     status = e->hal->mem_read32(e->hal->ctx, (uint32_t)ETH_RX_STATUS_ARRAY + consume * 8u);
     size_field = status & RX_SIZE_MASK;

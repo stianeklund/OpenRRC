@@ -508,6 +508,22 @@ static void rx_ring(void)
     CHECK_EQ_INT(1, r.e.counters.rx_overrun);
     CHECK_EQ_INT(1, r.e.counters.rx_crc);
     CHECK_EQ_INT(6, r.e.counters.rx_error);
+    CHECK_EQ_INT(0, r.e.counters.rx_ring_full);   /* one frame waiting at a time so far */
+
+    /* A full ring (3 of 4 descriptors waiting) is counted once per poll that finds it full. */
+    {
+        const uint32_t c0 = r.f.regs[ETH_REG_RX_CONSUME_INDEX];
+        for (uint32_t k = 0; k < 3u; ++k)
+            rx_put(&r, (c0 + k) % 4u, ok | 63u, in, 60);
+        r.f.regs[ETH_REG_RX_PRODUCE_INDEX] = (c0 + 3u) % 4u;
+        CHECK_EQ_INT(ETH_OK, eth_rx_poll(&r.e, out, sizeof out, &fr));
+        CHECK_EQ_INT(1, r.e.counters.rx_ring_full);
+        CHECK_EQ_INT(ETH_OK, eth_rx_poll(&r.e, out, sizeof out, &fr));   /* 2 waiting: not full */
+        CHECK_EQ_INT(ETH_OK, eth_rx_poll(&r.e, out, sizeof out, &fr));
+        CHECK_EQ_INT(ETH_RX_FRAME, fr.outcome);
+        CHECK_EQ_INT(1, r.e.counters.rx_ring_full);
+        CHECK_EQ_INT((c0 + 3u) % 4u, r.f.regs[ETH_REG_RX_CONSUME_INDEX]);
+    }
 
     /* Size-field rules: 3 rejected, 4 is a one-byte frame, 0x5ff is the largest. */
     r.f.regs[ETH_REG_RX_CONSUME_INDEX] = 0;

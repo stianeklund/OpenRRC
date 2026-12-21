@@ -350,6 +350,25 @@ static void test_non_printable_keys_are_not_echoed(void)
     CHECK_EQ_STR("", out);
 }
 
+static void test_audio_rtp_stats_keys(void)
+{
+    setup();
+    press('a');
+    n_calls = 0;
+    press('r');
+    CHECK_EQ_INT(1, n_calls);
+    CHECK_EQ_INT(CONSOLE_ACTION_AUDIO_RTP_STATS, calls[0].action);
+    press('R');   /* either case shows the statistics: caps lock must not clear them */
+    CHECK_EQ_INT(2, n_calls);
+    CHECK_EQ_INT(CONSOLE_ACTION_AUDIO_RTP_STATS, calls[1].action);
+    press('c');
+    CHECK_EQ_INT(3, n_calls);
+    CHECK_EQ_INT(CONSOLE_ACTION_AUDIO_RTP_STATS_RESET, calls[2].action);
+    press('C');
+    CHECK_EQ_INT(4, n_calls);
+    CHECK_EQ_INT(CONSOLE_ACTION_AUDIO_RTP_STATS_RESET, calls[3].action);
+}
+
 int main(void)
 {
     RUN(test_pages_are_plain_ascii_in_64_columns);
@@ -361,5 +380,6 @@ int main(void)
     RUN(test_hwtest_flag_and_echo_poll);
     RUN(test_sys_warning_for_foreign_profile);
     RUN(test_non_printable_keys_are_not_echoed);
+    RUN(test_audio_rtp_stats_keys);
     return test_report("console_menu");
 }

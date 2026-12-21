@@ -551,6 +551,34 @@ static void banner_reports_the_reset_trace(void)
     CHECK(net && usb);
 }
 
+/* OpenRRC loop timing: each trace point closes the step before it. The fake platform hook lets 7 ms pass in the network
+ * poll; the scheduler's tasks pass through the same timing. */
+static void s_trace_slow_net(void *c, uint16_t where)
+{
+    (void)c;
+    if (where == APP_TRACE_NET_POLL)
+        app_instance.uptime_ms += 7;
+    else if (where == APP_TRACE_USB_POLL)
+        app_instance.uptime_ms += 1;
+}
+
+static void loop_timing_names_the_slow_step(void)
+{
+    struct fake f;
+
+    start(&f, false);
+    (void)app_boot(&app_instance);
+    hal_instance.system.trace = s_trace_slow_net;
+    app_instance.uptime_ms = 5000;
+    loop_timing_reset(&app_instance.loop);
+    app_poll(&app_instance);
+    app_poll(&app_instance);
+    CHECK_EQ_INT(7, app_instance.loop.step_max_ms);
+    CHECK_EQ_INT(APP_TRACE_NET_POLL, app_instance.loop.step_max_where);
+    CHECK_EQ_INT(8, app_instance.loop.pop_gap_max_ms);   /* a whole pass: the 7 ms step and 1 ms in USB */
+    CHECK(app_instance.sched.trace_ctx == &app_instance);
+}
+
 /* Without the hook the banner has no trace line. */
 static void banner_without_reset_trace(void)
 {
@@ -1799,6 +1827,7 @@ int main(void)
     RUN(boot_leds_and_banner_state);
     RUN(boot_branches_of_early_boards);
     RUN(banner_reports_the_reset_trace);
+    RUN(loop_timing_names_the_slow_step);
     RUN(banner_without_reset_trace);
     RUN(banner_program_mode_text);
     RUN(banner_opens_with_system_report);

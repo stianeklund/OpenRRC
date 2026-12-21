@@ -109,6 +109,9 @@ struct eth_counters {
     uint32_t rx_overrun;       /* RX status bit 28 */
     uint32_t rx_crc;           /* RX status bit 23 */
     uint32_t rx_error;         /* any of bits 29,28,27,25,24,23 */
+    /* OpenRRC diagnostic: polls that found the receive ring full (ETH_RING_SIZE - 1 frames waiting). The EMAC has no
+     * descriptor for a frame that arrives then, so frames may have been lost while the main loop was away. */
+    uint32_t rx_ring_full;
 };
 
 struct eth_phy {

@@ -61,6 +61,7 @@ enum console_action {
     CONSOLE_ACTION_AUDIO_TONE_1000_LOCAL, CONSOLE_ACTION_AUDIO_TONE_1000_REMOTE,
     CONSOLE_ACTION_AUDIO_TONE_LOCAL,        /* args: frequency, level (dB), time (ms); key '6' local / '7' remote */
     CONSOLE_ACTION_AUDIO_TONE_OFF, CONSOLE_ACTION_AUDIO_SHOW_LEVELS,
+    CONSOLE_ACTION_AUDIO_RTP_STATS, CONSOLE_ACTION_AUDIO_RTP_STATS_RESET,
     /* codec */
     CONSOLE_ACTION_CODEC_INIT,
     CONSOLE_ACTION_CODEC_REGISTER,          /* key '1' write, '2' set bits, '3' clear bits, '4' read; args: reg, data (hex) */

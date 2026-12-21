@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "hal/platform_hal.h"
+#include "app/loop_timing.h"
 #include "app/scheduler.h"
 #include "app/app_ping.h"
 #include "app/app_sntp.h"
@@ -103,6 +104,7 @@ struct app {
     /* --- timing --- */
     struct ms_timers timers;
     struct scheduler sched;
+    struct loop_timing loop;        /* OpenRRC: main-loop step times from the trace points (audio menu r, c clears) */
     struct status_led led;
     uint32_t uptime_s;
     uint32_t uptime_ms;             /* OpenRRC: log time stamps; counted by app_tick_1ms */

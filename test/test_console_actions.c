@@ -1266,6 +1266,142 @@ static void test_one_line_replies_states_and_log_lines(void)
     CHECK(strstr(r.out, "  8  debug2      on ") != NULL && strstr(r.out, "level 0\r\n") != NULL);
 }
 
+static bool rtp_test_open(void *c, uint16_t port, uint8_t tos) { (void)c; (void)port; (void)tos; return true; }
+static void rtp_test_close(void *c) { (void)c; }
+static void rtp_test_send(void *c, const uint8_t ip[4], uint16_t port, const uint8_t *d, size_t n)
+{
+    (void)c; (void)ip; (void)port; (void)d; (void)n;
+}
+static uint32_t rtp_test_now_ms(void *c) { return ((const struct rig *)c)->app.uptime_ms; }
+
+static void test_audio_rtp_stats_and_reset(void)
+{
+    static const uint8_t peer[4] = { 10, 0, 0, 9 };
+    struct rig r;
+    struct rtp_hal rh = { &r, rtp_test_open, rtp_test_close, rtp_test_send, NULL, NULL, NULL, NULL, NULL, rtp_test_now_ms };
+    uint8_t pkt[RTP_DATA_OFFSET + 8];
+
+    rig_init(&r);
+    r.app.rtp_env.call_active = true;
+    rtp_init(&r.app.rtp, &rh, &r.app.rtp_env);
+    CHECK(rtp_enable(&r.app.rtp, peer, 13001, peer, 13001));
+    memset(pkt, 0, sizeof pkt);
+    pkt[0] = 0x80;
+    pkt[1] = 100;   /* A-law 8 kHz */
+    pkt[11] = 1;
+    pkt[14] = 160;  /* 20.0 ms */
+    pkt[15] = 0;
+
+    for (uint16_t s = 1; s <= 3; ++s) {
+        const uint32_t ts = (uint32_t)s * 160u;
+        pkt[2] = (uint8_t)(s >> 8);
+        pkt[3] = (uint8_t)s;
+        pkt[4] = (uint8_t)(ts >> 24);
+        pkt[5] = (uint8_t)(ts >> 16);
+        pkt[6] = (uint8_t)(ts >> 8);
+        pkt[7] = (uint8_t)ts;
+        r.app.uptime_ms = 1000u + (uint32_t)(s - 1u) * 20u;
+        app_udp_rx(&r.app, PLATFORM_SOCKET_RTP, peer, 13001, pkt, sizeof pkt);
+    }
+
+    type(&r, "a");
+    clear_out(&r);
+    type(&r, "r");
+    CHECK(strstr(r.out, "rx      packets 3  lost 0  late 0\r\n") != NULL);
+    CHECK(strstr(r.out, "rx      reorder 0  dup 0  overflow 0\r\n") != NULL);
+    CHECK(strstr(r.out, "rx      resync 0  long gap 0\r\n") != NULL);
+    CHECK(strstr(r.out, "play    underrun 0  replayed 0\r\n") != NULL);
+    CHECK(strstr(r.out, "eth rx  ring full 0  overrun 0  crc 0\r\n") != NULL);
+    CHECK(strstr(r.out, "queue   now 3  min -  max 3  start ") != NULL);
+    CHECK(strstr(r.out, "delay   0 ms  max 0 ms\r\n") != NULL);
+    CHECK(strstr(r.out, "frame   160 @ 8 kHz (20.0 ms)\r\n") != NULL);
+
+    r.app.eth.counters.rx_ring_full = 4;
+    r.app.eth.counters.rx_overrun = 5;
+    r.app.eth.counters.rx_crc = 6;
+    clear_out(&r);
+    type(&r, "r");
+    CHECK(strstr(r.out, "eth rx  ring full 4  overrun 5  crc 6\r\n") != NULL);
+    r.app.loop.pop_gap_max_ms = 14;
+    r.app.loop.step_max_ms = 12;
+    r.app.loop.step_max_where = 0x0302;
+    clear_out(&r);
+    type(&r, "r");
+    CHECK(strstr(r.out, "loop    pop gap max 14 ms  step max 12 ms at 0302\r\n") != NULL);
+    clear_out(&r);
+    type(&r, "c");
+    CHECK(strstr(r.out, "rtp stats reset\r\n") != NULL);
+    CHECK_EQ_INT(0, r.app.loop.pop_gap_max_ms);
+    CHECK_EQ_INT(0, r.app.loop.step_max_ms);
+    CHECK_EQ_INT(0, (int)r.app.eth.counters.rx_ring_full);
+    CHECK_EQ_INT(0, (int)r.app.eth.counters.rx_overrun);
+    CHECK_EQ_INT(0, (int)r.app.eth.counters.rx_crc);
+    clear_out(&r);
+    type(&r, "R");   /* upper case shows them too */
+    CHECK(strstr(r.out, "rx      packets 0  lost 0  late 0\r\n") != NULL);
+    CHECK(strstr(r.out, "delay   -\r\n") != NULL);
+    CHECK(strstr(r.out, "frame   -\r\n") != NULL);
+}
+
+/* Short frames: the packet time keeps its tenth of a millisecond. */
+static void test_audio_rtp_stats_short_frames(void)
+{
+    struct rig r;
+
+    rig_init(&r);
+    type(&r, "a");
+    r.app.rtp.stats.rx_frames = 80;
+    r.app.rtp.stats.rx_rate_khz = 24;
+    clear_out(&r);
+    type(&r, "r");
+    CHECK(strstr(r.out, "frame   80 @ 24 kHz (3.3 ms)\r\n") != NULL);
+    r.app.rtp.stats.rx_frames = 40;
+    r.app.rtp.stats.rx_rate_khz = 12;
+    clear_out(&r);
+    type(&r, "r");
+    CHECK(strstr(r.out, "frame   40 @ 12 kHz (3.3 ms)\r\n") != NULL);
+}
+
+/* Every line fits 64 columns of plain ASCII with the widest values. */
+static void test_audio_rtp_stats_width(void)
+{
+    struct rig r;
+    struct rtp_stats *st;
+
+    rig_init(&r);
+    type(&r, "a");
+    st = &r.app.rtp.stats;
+    st->rx_packets = st->rx_lost = st->rx_reordered = st->rx_late = st->rx_dup = st->rx_overflow = UINT32_MAX;
+    st->rx_resync = st->rx_long_gap = st->rx_underrun = st->rx_main_stall = UINT32_MAX;
+    st->delay_cur_ms = st->delay_max_ms = UINT32_MAX;
+    st->delay_valid = true;
+    st->rx_frames = UINT16_MAX;
+    st->rx_rate_khz = 8;
+    st->queue_min = 254;
+    st->queue_max = 255;
+    r.app.rtp.queue_len = 255;
+    r.app.eth.counters.rx_ring_full = r.app.eth.counters.rx_overrun = r.app.eth.counters.rx_crc = UINT32_MAX;
+    r.app.loop.pop_gap_max_ms = r.app.loop.step_max_ms = r.app.loop.step_max_where = UINT16_MAX;
+    clear_out(&r);
+    type(&r, "r");
+    CHECK(strstr(r.out, "rx      packets 4294967295  lost 4294967295  late 4294967295\r\n") != NULL);
+    CHECK(strstr(r.out, "frame   65535 @ 8 kHz (8191.9 ms)\r\n") != NULL);
+    size_t col = 0, lines = 0;
+    for (const char *p = r.out; *p != '\0'; ++p) {
+        CHECK((unsigned char)*p < 0x80u);
+        if (*p == '\n') {
+            CHECK(col <= 64u);
+            col = 0;
+            ++lines;
+        } else if (*p != '\r') {
+            ++col;
+        }
+    }
+    CHECK(lines >= 8u);
+    CHECK(strstr(r.out, "eth rx  ring full 4294967295  overrun 4294967295  crc 4294967295\r\n") != NULL);
+    CHECK(strstr(r.out, "loop    pop gap max 65535 ms  step max 65535 ms at ffff\r\n") != NULL);
+}
+
 int main(void)
 {
     RUN(test_radio_ts590_pass_through_keys);
@@ -1310,5 +1446,8 @@ int main(void)
     RUN(test_sys_has_no_data_abort_key);
     RUN(test_set_attached_overrides_and_attach_restores);
     RUN(test_flash_delete_profiles_and_radio_usb_actions);
+    RUN(test_audio_rtp_stats_and_reset);
+    RUN(test_audio_rtp_stats_short_frames);
+    RUN(test_audio_rtp_stats_width);
     return test_report("console_actions");
 }

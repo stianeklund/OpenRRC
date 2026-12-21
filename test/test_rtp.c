@@ -25,6 +25,7 @@ struct fake {
     void (*tick_on_lock)(void);
     bool tick_pending;
     void (*tick_in_send)(void);         /* audio tick while udp_send runs (outside any locked section) */
+    uint32_t now_ms;
 };
 
 static struct fake fk;
@@ -56,6 +57,7 @@ static void f_send(void *c, const uint8_t ip[4], uint16_t port, const uint8_t *d
 }
 static void f_ptt(void *c, enum rtp_rx_ptt s) { (void)c; ++fk.ptt_calls; fk.ptt_last = s; }
 static void f_clear(void *c) { (void)c; ++fk.clears; }
+static uint32_t f_now_ms(void *c) { (void)c; return fk.now_ms; }
 static void f_audio_lock(void *c, bool locked)
 {
     (void)c;
@@ -84,7 +86,7 @@ static void f_log(void *c, uint8_t tag, const char *t)
 
 static void setup(void)
 {
-    struct rtp_hal hal = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_log, NULL, f_audio_lock};
+    struct rtp_hal hal = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_log, NULL, f_audio_lock, f_now_ms};
     memset(&fk, 0, sizeof fk);
     fk.open_ok = true;
     memset(&env, 0, sizeof env);
@@ -940,6 +942,510 @@ static void lock_tick_during_udp_send_does_not_refill_the_frame_in_flight(void)
     CHECK_EQ_INT(0, fk.lock_depth);
 }
 
+static bool rx_ex(uint8_t pt, uint16_t seq, uint32_t ts, uint16_t frames, uint32_t ssrc)
+{
+    uint8_t b[RTP_DATA_OFFSET + 8];
+    make_pkt(b, pt, seq, 0, ssrc, sizeof b);
+    b[4] = (uint8_t)(ts >> 24);
+    b[5] = (uint8_t)(ts >> 16);
+    b[6] = (uint8_t)(ts >> 8);
+    b[7] = (uint8_t)ts;
+    b[14] = (uint8_t)frames;
+    b[15] = (uint8_t)(frames >> 8);
+    return rtp_receive(&rtp, PEER, 13001, b, sizeof b);
+}
+
+static void stats_in_order_delay_and_watermarks(void)
+{
+    struct rtp_stats st;
+
+    setup();
+    enable();
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(RTP_QUEUE_MIN_UNSET, st.queue_min);
+    CHECK_EQ_INT(0, st.queue_max);
+    CHECK(!st.delay_valid);
+
+    /* 20 ms @ 8 kHz = 160 frames; packets 1..3 on schedule, 4..5 delayed +18 ms, 6 back on schedule. */
+    fk.now_ms = 1000;
+    CHECK(rx_ex(100, 1, 160, 160, 1));
+    fk.now_ms = 1020;
+    CHECK(rx_ex(100, 2, 320, 160, 1));
+    fk.now_ms = 1040;
+    CHECK(rx_ex(100, 3, 480, 160, 1));
+    fk.now_ms = 1078;
+    CHECK(rx_ex(100, 4, 640, 160, 1));
+    CHECK_EQ_INT(1, play_seq());
+    fk.now_ms = 1098;
+    CHECK(rx_ex(100, 5, 800, 160, 1));
+    CHECK_EQ_INT(2, play_seq());
+    fk.now_ms = 1100;
+    CHECK(rx_ex(100, 6, 960, 160, 1));
+
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(6, st.rx_packets);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(0, st.rx_reordered);
+    CHECK_EQ_INT(0, st.rx_late);
+    CHECK_EQ_INT(0, st.rx_dup);
+    CHECK_EQ_INT(0, st.rx_overflow);
+    CHECK_EQ_INT(0, st.rx_resync);
+    CHECK(st.delay_valid);
+    CHECK_EQ_INT(0, st.delay_cur_ms);
+    CHECK_EQ_INT(18, st.delay_max_ms);
+    CHECK_EQ_INT(4, st.queue_max);
+    CHECK_EQ_INT(4, st.queue_min);
+    CHECK_EQ_INT(160, st.rx_frames);
+    CHECK_EQ_INT(8, st.rx_rate_khz);
+}
+
+static void stats_loss_vs_reorder_vs_late(void)
+{
+    struct rtp_stats st;
+
+    setup();
+    enable();
+    fk.now_ms = 100;
+    CHECK(rx_ex(100, 1, 160, 160, 1));
+    fk.now_ms = 140;
+    CHECK(rx_ex(100, 3, 480, 160, 1));
+    fk.now_ms = 145;
+    CHECK(rx_ex(100, 2, 320, 160, 1));  /* arrives in time -> recovered */
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(1, st.rx_reordered);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(0, st.rx_late);
+
+    fk.now_ms = 160;
+    CHECK(rx_ex(100, 4, 640, 160, 1));
+    CHECK_EQ_INT(1, play_seq());
+    CHECK_EQ_INT(2, play_seq());
+    CHECK_EQ_INT(3, play_seq());
+    CHECK_EQ_INT(4, play_seq());
+    /* Queue now has last_seq == 4; send seq 6 (gap of 1) so queue is non-empty, then late seq 2, then dup seq 6. */
+    fk.now_ms = 200;
+    CHECK(rx_ex(100, 6, 960, 160, 1));
+    fk.now_ms = 210;
+    CHECK(!rx_ex(100, 2, 320, 160, 1));
+    fk.now_ms = 215;
+    CHECK(!rx_ex(100, 6, 960, 160, 1));
+
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(1, st.rx_lost);
+    CHECK_EQ_INT(1, st.rx_late);
+    CHECK_EQ_INT(1, st.rx_dup);
+    CHECK_EQ_INT(7, st.rx_packets);
+}
+
+static void stats_v295_keepalive_dtx_does_not_count_as_loss(void)
+{
+    struct rtp_stats st;
+
+    setup();
+    rtp_set_jitter_depth(&rtp, 8);
+    enable();
+    fk.now_ms = 0;
+    for (uint16_t s = 1; s <= 5; ++s) {
+        CHECK(rx_ex(100, s, (uint32_t)s * 160u, 160, 1));
+        fk.now_ms += 20;
+    }
+    /* v2.95 keep-alive: seq jumps by 50, tx_ts advances by only 1 frame (160), 1000 ms later. */
+    fk.now_ms += 980;
+    CHECK(rx_ex(100, 55, 6u * 160u, 160, 1));
+    fk.now_ms += 20;
+    CHECK(rx_ex(100, 56, 7u * 160u, 160, 1));
+    fk.now_ms += 20;
+    CHECK(rx_ex(100, 57, 8u * 160u, 160, 1));
+
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(1, st.rx_resync);
+    CHECK_EQ_INT(0, st.delay_max_ms);
+    CHECK_EQ_INT(0, st.delay_cur_ms);
+}
+
+static void stats_rfc3550_dtx_and_ssrc_resync(void)
+{
+    struct rtp_stats st;
+
+    setup();
+    enable();
+    fk.now_ms = 0;
+    CHECK(rx_ex(100, 1, 160, 160, 1));
+    /* RFC 3550 DTX: seq advances by 1, tx_ts jumps by 8000. */
+    fk.now_ms = 20;
+    CHECK(rx_ex(100, 2, 8160, 160, 1));
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(1, st.rx_resync);
+
+    /* SSRC change triggers a resync and keeps rx_ssrc_changed asserted. */
+    rtp.rx_ssrc_changed = false;
+    fk.now_ms = 40;
+    CHECK(rx_ex(100, 3, 8320, 160, 2));
+    CHECK(rtp.rx_ssrc_changed);
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(2, st.rx_resync);
+}
+
+static void stats_overflow_underrun_and_main_stall(void)
+{
+    struct rtp_stats st;
+    struct rtp_frame f;
+
+    setup();
+    enable();
+    fk.now_ms = 0;
+    for (uint16_t s = 1; s <= 4; ++s) {
+        CHECK(rx_ex(100, s, (uint32_t)s * 160u, 160, 1));
+        fk.now_ms += 20;
+    }
+    /* Queue is full (depth 4): seq 5 overflows, seq 6 after popping 1 must NOT count as lost. */
+    CHECK(!rx_ex(100, 5, 5u * 160u, 160, 1));
+    /* Two playout calls without rtp_send() -> 1 main stall. */
+    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK(rtp_playout_next(&rtp, &f));
+    rtp_send(&rtp);
+    fk.now_ms += 20;
+    CHECK(rx_ex(100, 6, 6u * 160u, 160, 1));
+
+    /* Drain the queue and poll twice while empty: one drain, not yet classified. */
+    for (int i = 0; i < 4; ++i) {
+        CHECK(rtp_playout_next(&rtp, &f));
+        rtp_send(&rtp);
+    }
+    CHECK(!rtp_playout_next(&rtp, &f));
+    CHECK(!rtp_playout_next(&rtp, &f));
+
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(1, st.rx_overflow);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(1, st.rx_main_stall);
+    CHECK_EQ_INT(0, st.rx_underrun);
+
+    /* The stream goes on: that drain was an underrun. */
+    fk.now_ms += 20;
+    CHECK(rx_ex(100, 7, 7u * 160u, 160, 1));
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(1, st.rx_underrun);
+    CHECK_EQ_INT(1, st.queue_min);
+}
+
+static void stats_short_high_rate_frames_and_reset(void)
+{
+    struct rtp_stats st;
+
+    setup();
+    enable();
+    /* L16 24 kHz stereo (pt 111), 80 frames = 3.33 ms. */
+    fk.now_ms = 1000;
+    CHECK(rx_ex(111, 1, 80, 80, 7));
+    fk.now_ms = 1003;
+    CHECK(rx_ex(111, 2, 160, 80, 7));
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(24, st.rx_rate_khz);
+    CHECK_EQ_INT(80, st.rx_frames);
+    CHECK_EQ_INT(2, st.rx_packets);
+
+    /* rtp_disable() preserves stats for inspection after hangup. */
+    rtp_disable(&rtp);
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(2, st.rx_packets);
+    CHECK_EQ_INT(24, st.rx_rate_khz);
+
+    /* rtp_stats_reset() clears counters and restores queue_min sentinel. */
+    rtp_stats_reset(&rtp);
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(0, st.rx_packets);
+    CHECK_EQ_INT(RTP_QUEUE_MIN_UNSET, st.queue_min);
+    CHECK(!st.delay_valid);
+
+    /* rtp_enable() resets stats for the new call. */
+    enable();
+    CHECK(rx_ex(111, 10, 800, 80, 7));
+    enable();
+    rtp_stats_snapshot(&rtp, &st);
+    CHECK_EQ_INT(0, st.rx_packets);
+    CHECK_EQ_INT(RTP_QUEUE_MIN_UNSET, st.queue_min);
+}
+
+/* 20 ms A-law 8 kHz packet of the stream: sequence s, timestamp s * 160, arriving at `now`. */
+static bool rx_at(uint32_t now, uint16_t seq, uint32_t ts)
+{
+    fk.now_ms = now;
+    return rx_ex(100, seq, ts, 160, 1);
+}
+
+static struct rtp_stats stats(void)
+{
+    struct rtp_stats st;
+    rtp_stats_snapshot(&rtp, &st);
+    return st;
+}
+
+static void stats_network_stall_is_loss_and_delay_not_resync(void)
+{
+    setup();
+    rtp_set_jitter_depth(&rtp, 16);
+    enable();
+    for (uint16_t s = 1; s <= 5; ++s)
+        CHECK(rx_at((uint32_t)(s - 1u) * 20u, s, (uint32_t)s * 160u));
+    /* 580 ms stall, seq 6..10 lost; 11 is due at 200 ms */
+    CHECK(rx_at(780, 11, 11u * 160u));
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(5, st.rx_lost);
+    CHECK_EQ_INT(0, st.rx_resync);
+    CHECK_EQ_INT(1, st.rx_long_gap);
+    CHECK_EQ_INT(580, st.delay_cur_ms);
+    CHECK_EQ_INT(580, st.delay_max_ms);
+
+    /* Same stall without loss: the backlog arrives in a burst. */
+    setup();
+    rtp_set_jitter_depth(&rtp, 16);
+    enable();
+    for (uint16_t s = 1; s <= 5; ++s)
+        CHECK(rx_at((uint32_t)(s - 1u) * 20u, s, (uint32_t)s * 160u));
+    for (uint16_t s = 6; s <= 10; ++s)
+        CHECK(rx_at(680u + (uint32_t)(s - 6u), s, (uint32_t)s * 160u));   /* 6 is due at 100 ms */
+    st = stats();
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(0, st.rx_resync);
+    CHECK_EQ_INT(1, st.rx_long_gap);
+    CHECK_EQ_INT(580, st.delay_max_ms);
+    CHECK_EQ_INT(504, st.delay_cur_ms);   /* 10 is due at 180 ms, arrives at 684 */
+}
+
+/* One 20 ms packet per playout tick, as the I2S interrupt and the network deliver them. */
+static void spurt(uint16_t first, uint16_t count, uint32_t ts_offset, uint32_t *now)
+{
+    for (uint16_t s = first; s < first + count; ++s) {
+        CHECK(rx_at(*now, s, ((uint32_t)s + ts_offset) * 160u));
+        (void)play_seq();
+        *now += 20;
+    }
+}
+
+static void stats_burst_end_is_not_an_underrun(void)
+{
+    uint32_t now = 0;
+
+    setup();
+    enable();
+    spurt(1, 6, 0, &now);
+    while (play_seq() >= 0) {}   /* the talk spurt ends: the queue drains */
+    now += 2000;
+    spurt(7, 6, 100, &now);      /* RFC 3550 DTX: the timestamp went on, the sequence did not */
+    while (play_seq() >= 0) {}
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(0, st.rx_underrun);
+    CHECK_EQ_INT(1, st.rx_resync);
+    CHECK_EQ_INT(3, st.queue_min);   /* the steady depth, not the drain at the end of a spurt */
+
+    /* The stream goes on after the drain: a real underrun, and the queue did run down to 1. */
+    CHECK(rx_at(now, 13, (13u + 100u) * 160u));
+    st = stats();
+    CHECK_EQ_INT(1, st.rx_underrun);
+    CHECK_EQ_INT(1, st.queue_min);
+    CHECK_EQ_INT(1, st.rx_resync);
+
+    /* v2.95 keep-alives (one frame a second, the sequence steps by 50, the timestamp by one frame) fill and drain the queue. */
+    setup();
+    enable();
+    for (uint16_t i = 0; i < 9; ++i) {
+        CHECK(rx_at(1000u * i, (uint16_t)(1u + 50u * i), 160u * (i + 1u)));
+        (void)play_seq();
+        (void)play_seq();
+    }
+    st = stats();
+    CHECK_EQ_INT(0, st.rx_underrun);
+    CHECK_EQ_INT(8, st.rx_resync);
+    CHECK_EQ_INT(0, st.rx_lost);
+}
+
+static void stats_delay_baseline_follows_clock_skew(void)
+{
+    /* 60 s continuous; the sender's clock runs 0.1 % slow against ours. A fixed baseline would end at 60 ms. */
+    setup();
+    enable();
+    for (uint16_t s = 1; s <= 3000; ++s) {
+        CHECK(rx_at((uint32_t)s * 20020u / 1000u, s, (uint32_t)s * 160u));
+        (void)play_seq();
+    }
+    struct rtp_stats st = stats();
+    CHECK(st.delay_max_ms <= 5);
+    CHECK_EQ_INT(0, st.rx_lost);
+
+    /* 0.1 % fast */
+    setup();
+    enable();
+    for (uint16_t s = 1; s <= 3000; ++s) {
+        CHECK(rx_at((uint32_t)s * 19980u / 1000u, s, (uint32_t)s * 160u));
+        (void)play_seq();
+    }
+    CHECK(stats().delay_max_ms <= 1);
+}
+
+static void stats_delay_over_many_windows(void)
+{
+    /* 10 s on schedule (five windows), then one packet 9 ms late: measured against the rebased baseline. */
+    setup();
+    enable();
+    uint16_t s = 1;
+    for (; s <= 500; ++s) {
+        CHECK(rx_at((uint32_t)s * 20u, s, (uint32_t)s * 160u));
+        (void)play_seq();
+    }
+    CHECK(rx_at((uint32_t)s * 20u + 9u, s, (uint32_t)s * 160u));
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(9, st.delay_cur_ms);
+    CHECK_EQ_INT(9, st.delay_max_ms);
+    CHECK_EQ_INT(0, st.rx_long_gap);
+}
+
+static void stats_lost_then_late_counts_once(void)
+{
+    setup();
+    enable();
+    CHECK(rx_at(0, 1, 160));
+    CHECK(rx_at(20, 2, 320));
+    CHECK(rx_at(60, 4, 640));
+    CHECK(rx_at(80, 5, 800));
+    CHECK_EQ_INT(1, (int)stats().rx_lost);
+    CHECK_EQ_INT(1, play_seq());
+    CHECK_EQ_INT(2, play_seq());
+    CHECK_EQ_INT(4, play_seq());
+    CHECK(!rx_at(100, 3, 480));   /* it did arrive, too late to play */
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(1, st.rx_late);
+}
+
+static void stats_reorder_across_a_resync_keeps_old_losses(void)
+{
+    setup();
+    rtp_set_jitter_depth(&rtp, 16);
+    enable();
+    CHECK(rx_at(0, 10, 10u * 160u));
+    for (uint16_t s = 12; s <= 18; ++s)          /* 11 lost */
+        CHECK(rx_at((uint32_t)(s - 10u) * 20u, s, (uint32_t)s * 160u));
+    CHECK(rx_at(200, 20, 50000u));               /* a new burst starts at 20 */
+    CHECK(rx_at(201, 19, 19u * 160u));           /* the old burst's last packet, never counted lost */
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(1, st.rx_lost);
+    CHECK_EQ_INT(1, st.rx_resync);
+    CHECK_EQ_INT(1, st.rx_reordered);
+}
+
+static void stats_sequence_wrap_with_loss(void)
+{
+    setup();
+    rtp_set_jitter_depth(&rtp, 8);
+    enable();
+    CHECK(rx_at(0, 65534, 0));
+    CHECK(rx_at(20, 65535, 160));
+    CHECK(rx_at(60, 1, 480));                    /* 0 missing */
+    CHECK_EQ_INT(1, (int)stats().rx_lost);
+    CHECK(rx_at(61, 0, 320));                    /* recovered by the queue */
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(1, st.rx_reordered);
+    CHECK_EQ_INT(0, st.rx_late);
+    CHECK_EQ_INT(0, st.rx_resync);
+}
+
+static void stats_timestamp_and_clock_wrap(void)
+{
+    setup();
+    rtp_set_jitter_depth(&rtp, 8);
+    enable();
+    const uint32_t ts0 = 0xffffff00u, now0 = 0xffffffd0u;
+    for (uint16_t i = 0; i < 6; ++i) {
+        const uint32_t late = i == 5 ? 7u : 0u;
+        CHECK(rx_at(now0 + 20u * i + late, (uint16_t)(100u + i), ts0 + 160u * i));
+        (void)play_seq();
+    }
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(0, st.rx_resync);
+    CHECK_EQ_INT(0, st.rx_long_gap);
+    CHECK_EQ_INT(7, st.delay_cur_ms);
+}
+
+static void stats_without_clock(void)
+{
+    struct rtp_hal hal = {NULL, f_open, f_close, f_send, f_ptt, f_clear, f_log, NULL, f_audio_lock, NULL};
+
+    setup();
+    rtp_init(&rtp, &hal, &env);
+    enable();
+    CHECK(rx_ex(100, 1, 160, 160, 1));
+    CHECK(rx_ex(100, 2, 320, 160, 1));
+    CHECK(rx_ex(100, 4, 640, 160, 1));
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(1, st.rx_lost);
+    CHECK_EQ_INT(0, st.rx_resync);
+    CHECK_EQ_INT(0, st.rx_long_gap);
+    CHECK(!st.delay_valid);
+    CHECK_EQ_INT(8, st.rx_rate_khz);
+}
+
+static void stats_format_change_is_a_resync(void)
+{
+    setup();
+    rtp_set_jitter_depth(&rtp, 8);
+    enable();
+    CHECK(rx_at(0, 1, 160));
+    CHECK(rx_at(20, 2, 320));
+    fk.now_ms = 40;
+    CHECK(rx_ex(106, 3, 640, 320, 1));         /* 16 kHz, 320 frames */
+    fk.now_ms = 60;
+    CHECK(rx_ex(106, 4, 960, 320, 1));
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(1, st.rx_resync);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(16, st.rx_rate_khz);
+    CHECK_EQ_INT(320, st.rx_frames);
+    CHECK_EQ_INT(0, st.delay_cur_ms);
+}
+
+static void stats_not_counted_while_audio_off(void)
+{
+    setup();
+    enable();
+    env.audio_off = true;
+    CHECK(!rx_at(0, 1, 160));
+    CHECK(!rx_at(20, 3, 480));
+    struct rtp_stats st = stats();
+    CHECK_EQ_INT(0, st.rx_packets);
+    CHECK_EQ_INT(0, st.rx_lost);
+    CHECK_EQ_INT(0, st.rx_frames);
+}
+
+static void late_check_waits_for_first_playout(void)
+{
+    /* After boot last_seq is 0: a stream starting at 65533 is not late. */
+    setup();
+    enable();
+    CHECK(rx(65533));
+    CHECK(rx(65534));
+    CHECK(rx(65535));
+    CHECK_EQ_INT(3, rtp.queue_len);
+    CHECK_EQ_INT(65533, play_seq());
+    CHECK(!rx(65533));   /* once a frame has played, the check applies */
+
+    /* A new call starting a little behind the previous call's last frame. */
+    setup();
+    enable();
+    rx(1000); rx(1001); rx(1002);
+    CHECK_EQ_INT(1000, play_seq());
+    enable();
+    CHECK(rx(995));
+    CHECK(rx(996));
+    CHECK(rx(997));
+    CHECK_EQ_INT(995, play_seq());
+}
+
 int main(void)
 {
     RUN(defaults_and_setters);
@@ -977,5 +1483,23 @@ int main(void)
     RUN(tx_debug_log_every_64);
     RUN(tx_audio_only_wrapped_length);
     RUN(enable_resets_tx_state);
+    RUN(stats_in_order_delay_and_watermarks);
+    RUN(stats_loss_vs_reorder_vs_late);
+    RUN(stats_v295_keepalive_dtx_does_not_count_as_loss);
+    RUN(stats_rfc3550_dtx_and_ssrc_resync);
+    RUN(stats_overflow_underrun_and_main_stall);
+    RUN(stats_short_high_rate_frames_and_reset);
+    RUN(stats_network_stall_is_loss_and_delay_not_resync);
+    RUN(stats_burst_end_is_not_an_underrun);
+    RUN(stats_delay_baseline_follows_clock_skew);
+    RUN(stats_delay_over_many_windows);
+    RUN(stats_lost_then_late_counts_once);
+    RUN(stats_reorder_across_a_resync_keeps_old_losses);
+    RUN(stats_sequence_wrap_with_loss);
+    RUN(stats_timestamp_and_clock_wrap);
+    RUN(stats_without_clock);
+    RUN(stats_format_change_is_a_resync);
+    RUN(stats_not_counted_while_audio_off);
+    RUN(late_check_waits_for_first_playout);
     return test_report("rtp");
 }

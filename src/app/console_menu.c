@@ -41,7 +41,8 @@ static const char PAGE_AUDIO[] =
     "  2  bypass  in > out\t 6  tone local\n"
     "  3  rtp loopback\t 7  tone remote\n"
     "\t 8  tone off\n"
-    "  g  levels  " "\x94" "\n"
+    "  g  levels  " "\x94" "\t r  rtp stats\n"
+    "\t c  clear rtp stats\n"
     "\x80" "\n"
     "\x81" "\n";
 
@@ -211,6 +212,8 @@ static const struct console_item AUDIO_ITEMS[] = {
     ASK('7', CONSOLE_ACTION_AUDIO_TONE_LOCAL, TONE_PROMPTS),
     KEY('8', CONSOLE_ACTION_AUDIO_TONE_OFF, true),
     KEY('g', CONSOLE_ACTION_AUDIO_SHOW_LEVELS, true),
+    PAIR('r', 'R', CONSOLE_ACTION_AUDIO_RTP_STATS, true),
+    PAIR('c', 'C', CONSOLE_ACTION_AUDIO_RTP_STATS_RESET, true),
 };
 
 static const struct console_item CODEC_ITEMS[] = {

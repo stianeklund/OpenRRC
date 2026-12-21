@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "rtp.h"
+#include "audio/audio_coding.h"
 #include "util/fmt.h"
 
 #include <string.h>
@@ -34,6 +35,26 @@ static void audio_lock(const struct rtp *r, bool locked)
 }
 
 static uint16_t load_be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+
+static uint32_t load_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+/* Sample rate of a payload type in kHz, 0 = unknown. */
+static uint8_t payload_rate_khz(uint8_t pt)
+{
+    return (uint8_t)(audio_coding_rate(pt) / 1000u);
+}
+
+static void stats_reset_locked(struct rtp *r)
+{
+    memset(&r->stats, 0, sizeof r->stats);
+    r->stats.queue_min = RTP_QUEUE_MIN_UNSET;
+    r->play_drained = false;
+    r->play_min = RTP_QUEUE_MIN_UNSET;
+    r->rx_track_valid = false;
+}
 
 static void store_be32(uint8_t *p, uint32_t v)
 {
@@ -74,6 +95,7 @@ void rtp_init(struct rtp *r, const struct rtp_hal *hal, struct rtp_env *env)
     r->tx_ready = NO_BUFFER;
     r->tx_sending = NO_BUFFER;
     r->prebuffering = true;
+    stats_reset_locked(r);
 }
 
 uint8_t rtp_set_jitter_depth(struct rtp *r, uint8_t depth)
@@ -138,9 +160,11 @@ bool rtp_enable(struct rtp *r, const uint8_t dest_ip[4], uint16_t remote_port,
     r->queue_len = 0;
     r->pop_pending = false;
     r->prebuffering = true;
+    r->last_seq_valid = false;
     r->tx_cur = NO_BUFFER;
     r->tx_ready = NO_BUFFER;
     r->tx_sending = NO_BUFFER;
+    stats_reset_locked(r);
     audio_lock(r, false);
     return true;
 }
@@ -166,6 +190,7 @@ void rtp_disable(struct rtp *r)
     r->tx_cur = NO_BUFFER;
     r->tx_ready = NO_BUFFER;
     r->tx_sending = NO_BUFFER;
+    r->rx_track_valid = false;
     audio_lock(r, false);
 }
 
@@ -195,17 +220,21 @@ static struct rtp_pkt *pool_take(struct rtp *r)
 
 enum insert_result { INSERT_QUEUED, INSERT_LATE, INSERT_DUPLICATE, INSERT_NO_BUFFER };
 
-/* Insert in sequence order (16-bit wrap aware). Runs with the audio interrupt blocked (it reads the slots and sets last_seq). */
-static enum insert_result queue_insert_locked(struct rtp *r, const uint8_t *data, size_t len)
+/* Insert in sequence order (16-bit wrap aware). Runs with the audio interrupt blocked (it reads the slots and sets last_seq).
+ * Deviation: no late check before the first frame of the call is played. last_seq then still holds 0 or the previous
+ * call's last frame, and the first frames of a stream starting within 15 behind it (from 65522 up after boot) were dropped. */
+static enum insert_result queue_insert_locked(struct rtp *r, const uint8_t *data, size_t len, bool *reordered)
 {
     uint16_t seq = load_be16(&data[2]);
+    const unsigned old_len = r->queue_len;
 
-    if (r->queue_len > 0) {
+    *reordered = false;
+    if (r->queue_len > 0 && r->last_seq_valid) {
         if ((uint16_t)(seq - r->last_seq - 1u) > SEQ_LATE_LIMIT)
             return INSERT_LATE;
     }
 
-    unsigned pos = (unsigned)r->queue_len + 1u;
+    unsigned pos = old_len + 1u;
     for (unsigned i = r->queue_len; i >= 1; --i) {
         uint16_t queued = load_be16(&r->slot[i]->data[2]);
         if (queued == seq)
@@ -221,24 +250,146 @@ static enum insert_result queue_insert_locked(struct rtp *r, const uint8_t *data
     memcpy(pkt->data, data, len);
     pkt->len = (uint16_t)len;
 
-    for (unsigned j = (unsigned)r->queue_len + 1u; j > pos; --j)
+    for (unsigned j = old_len + 1u; j > pos; --j)
         r->slot[j] = r->slot[j - 1];
     r->slot[pos] = pkt;
     ++r->queue_len;
+    *reordered = (pos <= old_len);
+    if (r->queue_len > r->stats.queue_max)
+        r->stats.queue_max = r->queue_len;
     return INSERT_QUEUED;
 }
 
-/* Returns true if queued. The log lines go out after the interrupt is unblocked. */
-static bool queue_insert(struct rtp *r, const uint8_t *data, size_t len)
+/* The log lines go out after the interrupt is unblocked. */
+static enum insert_result queue_insert(struct rtp *r, const uint8_t *data, size_t len, bool *reordered)
 {
     audio_lock(r, true);
-    const enum insert_result res = queue_insert_locked(r, data, len);
+    const enum insert_result res = queue_insert_locked(r, data, len, reordered);
     audio_lock(r, false);
     if (res == INSERT_LATE)
         log_text(r, "*");
     else if (res == INSERT_DUPLICATE)
         log_text(r, "D");
-    return res == INSERT_QUEUED;
+    return res;
+}
+
+_Static_assert(RTP_LOST_WINDOW == 32, "rx_lost_mask holds one bit per sequence number of the window");
+
+/* What the playout did since the last classified packet: whether the queue ran empty, and its lowest length. */
+static void take_play_notes(struct rtp *r, bool *drained, uint8_t *play_min)
+{
+    audio_lock(r, true);
+    *drained = r->play_drained;
+    *play_min = r->play_min;
+    r->play_drained = false;
+    r->play_min = RTP_QUEUE_MIN_UNSET;
+    audio_lock(r, false);
+}
+
+/* Bit k of the lost mask stands for rx_track_seq - 1 - k. Moving the newest packet `step` ahead marks the step - 1 numbers
+ * skipped. */
+static uint32_t lost_mask_advance(uint32_t mask, uint16_t step)
+{
+    const uint32_t kept = step < RTP_LOST_WINDOW ? mask << step : 0u;
+    const uint32_t skipped = step > RTP_LOST_WINDOW ? 0xffffffffu : (1u << (step - 1u)) - 1u;
+    return kept | skipped;
+}
+
+static void delay_restart(struct rtp *r, uint32_t ts, uint32_t now)
+{
+    r->delay_ts0 = ts;
+    r->delay_ms0 = now;
+    r->delay_min_prev = 0;
+    r->delay_min_cur = 0;
+    r->stats.delay_cur_ms = 0;
+}
+
+/* Transit time relative to the window's reference packet: elapsed arrival time minus elapsed timestamp. The delay is how far
+ * it lies above the lowest value of the current and the previous window, a moving baseline: against a fixed one, the clock
+ * skew between the two ends would add up over a call. Each window starts at its first packet, so the elapsed times stay
+ * short, and the previous minimum is rebased on that packet. */
+static void track_delay(struct rtp *r, uint32_t ts, uint32_t now, uint8_t rate_khz)
+{
+    const uint32_t rx_ms = now - r->delay_ms0;
+    const uint32_t tx_ms = (uint32_t)(ts - r->delay_ts0) / rate_khz;
+    const int32_t rel = (int32_t)(rx_ms - tx_ms);
+
+    if (rel < r->delay_min_cur)
+        r->delay_min_cur = rel;
+    const int32_t base = r->delay_min_prev < r->delay_min_cur ? r->delay_min_prev : r->delay_min_cur;
+    const uint32_t delay = (uint32_t)rel - (uint32_t)base;
+    r->stats.delay_cur_ms = delay;
+    if (delay > r->stats.delay_max_ms)
+        r->stats.delay_max_ms = delay;
+    if (rx_ms >= (uint32_t)RTP_DELAY_WINDOW_MS) {
+        r->delay_min_prev = (int32_t)((uint32_t)r->delay_min_cur - (uint32_t)rel);
+        r->delay_min_cur = 0;
+        r->delay_ts0 = ts;
+        r->delay_ms0 = now;
+    }
+}
+
+/* Statistics for a datagram handed to the queue. Main loop only. Continuity is judged by sequence and timestamp alone (see
+ * struct rtp_stats): a network stall keeps the stream continuous, so its losses and its delay are counted. */
+static void stats_track_rx(struct rtp *r, uint16_t seq, uint32_t ts, uint16_t frames, uint8_t rate_khz,
+                           bool ssrc_changed, enum insert_result res)
+{
+    if (res == INSERT_DUPLICATE)
+        return;
+
+    const bool has_time = (r->hal.now_ms != NULL);
+    const uint32_t now = has_time ? r->hal.now_ms(r->hal.ctx) : 0u;
+    bool drained;
+    uint8_t play_min;
+
+    if (r->rx_track_valid && !ssrc_changed && frames != 0 && frames == r->stats.rx_frames &&
+        rate_khz == r->stats.rx_rate_khz) {
+        const uint16_t step = (uint16_t)(seq - r->rx_track_seq);
+        if (step == 0)
+            return;
+        if (step >= 0x8000u) {
+            /* behind the newest packet: one counted lost has arrived after all (reordered, late or dropped as overflow) */
+            const unsigned k = (unsigned)(uint16_t)(r->rx_track_seq - seq) - 1u;
+            if (k < RTP_LOST_WINDOW && (r->rx_lost_mask & (1u << k)) != 0) {
+                r->rx_lost_mask &= ~(1u << k);
+                --r->stats.rx_lost;
+            }
+            return;
+        }
+        if ((uint32_t)(ts - r->rx_track_ts) == (uint32_t)step * frames) {
+            /* the stream went on: a queue that ran empty since the last packet was an underrun */
+            take_play_notes(r, &drained, &play_min);
+            if (drained)
+                ++r->stats.rx_underrun;
+            if (play_min < r->stats.queue_min)
+                r->stats.queue_min = play_min;
+            r->stats.rx_lost += step - 1u;
+            r->rx_lost_mask = lost_mask_advance(r->rx_lost_mask, step);
+            if (has_time && (uint32_t)(now - r->rx_track_ms) > (uint32_t)RTP_LONG_GAP_MS)
+                ++r->stats.rx_long_gap;
+            r->rx_track_seq = seq;
+            r->rx_track_ts = ts;
+            r->rx_track_ms = now;
+            if (has_time && rate_khz != 0)
+                track_delay(r, ts, now, rate_khz);
+            return;
+        }
+    }
+
+    /* A new burst. The playout since the last packet belonged to the burst before: it ends by draining the queue. */
+    take_play_notes(r, &drained, &play_min);
+    if (r->rx_track_valid)
+        ++r->stats.rx_resync;
+    r->rx_track_valid = true;
+    r->rx_track_seq = seq;
+    r->rx_track_ts = ts;
+    r->rx_track_ms = now;
+    r->rx_lost_mask = 0;
+    r->stats.rx_frames = frames;
+    r->stats.rx_rate_khz = rate_khz;
+    delay_restart(r, ts, now);
+    if (has_time && rate_khz != 0 && frames != 0)
+        r->stats.delay_valid = true;
 }
 
 bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
@@ -278,31 +429,60 @@ bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
     if (r->env->log_packets && (load_be16(&data[2]) & 0x3f) == 0)
         log_text(r, "rtp: packet received\n");
 
-    uint32_t ssrc = ((uint32_t)data[8] << 24) | ((uint32_t)data[9] << 16) | ((uint32_t)data[10] << 8) | data[11];
-    if (ssrc != r->rx_ssrc) {
+    uint32_t ssrc = load_be32(&data[8]);
+    const bool ssrc_changed = (ssrc != r->rx_ssrc);
+    if (ssrc_changed) {
         r->rx_ssrc_changed = true;
         r->rx_ssrc = ssrc;
     }
 
     if (r->env->audio_off)
         return false;   /* OpenRRC option: the peer's audio is not played */
-    if (r->queue_len >= r->jitter_depth)
+
+    const uint16_t seq = load_be16(&data[2]);
+    const uint32_t ts = load_be32(&data[4]);
+    const uint16_t frames = (uint16_t)(data[14] | (data[15] << 8));
+    const uint8_t rate_khz = payload_rate_khz(pt);
+    ++r->stats.rx_packets;
+
+    if (r->queue_len >= r->jitter_depth) {
+        ++r->stats.rx_overflow;
+        stats_track_rx(r, seq, ts, frames, rate_khz, ssrc_changed, INSERT_NO_BUFFER);
         return false;
-    return queue_insert(r, data, len);
+    }
+    bool reordered = false;
+    const enum insert_result res = queue_insert(r, data, len, &reordered);
+    if (res == INSERT_LATE)
+        ++r->stats.rx_late;
+    else if (res == INSERT_DUPLICATE)
+        ++r->stats.rx_dup;
+    else if (res == INSERT_NO_BUFFER)
+        ++r->stats.rx_overflow;
+    else if (reordered)
+        ++r->stats.rx_reordered;
+    stats_track_rx(r, seq, ts, frames, rate_khz, ssrc_changed, res);
+    return res == INSERT_QUEUED;
 }
 
 bool rtp_playout_next(struct rtp *r, struct rtp_frame *out)
 {
     const struct rtp_pkt *head = r->slot[1];
     if (head == NULL) {
+        if (!r->prebuffering)
+            r->play_drained = true;     /* stats: an underrun or the end of a burst, told apart at the next packet */
         r->prebuffering = true;
         return false;
     }
     if (r->prebuffering && r->slot[r->jitter_start] == NULL)
         return false;
+    if (r->pop_pending)
+        ++r->stats.rx_main_stall;
+    if (r->queue_len < r->play_min)
+        r->play_min = r->queue_len;
     r->prebuffering = false;
     r->pop_pending = true;
     r->last_seq = load_be16(&head->data[2]);
+    r->last_seq_valid = true;
     out->data = head->data;
     out->len = head->len;
     return true;
@@ -437,4 +617,18 @@ void rtp_hold_tick(struct rtp *r)
 {
     if (r->hold != 0)
         --r->hold;
+}
+
+void rtp_stats_snapshot(const struct rtp *r, struct rtp_stats *out)
+{
+    audio_lock(r, true);
+    *out = r->stats;
+    audio_lock(r, false);
+}
+
+void rtp_stats_reset(struct rtp *r)
+{
+    audio_lock(r, true);
+    stats_reset_locked(r);
+    audio_lock(r, false);
 }

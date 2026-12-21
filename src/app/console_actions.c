@@ -975,6 +975,44 @@ static void baudot_action(struct console_actions *c, enum console_action action,
     }
 }
 
+/* RTP receive statistics (struct rtp_stats) and the Ethernet receive drops, which show up in "lost" as if the network
+ * had lost the packets. Every line fits 64 columns with any counter value. */
+static void audio_rtp_stats(struct console_actions *c)
+{
+    struct app *a = c->app;
+    struct rtp_stats st;
+    char qmin[4] = "-";
+
+    rtp_stats_snapshot(&a->rtp, &st);
+    if (st.queue_min != RTP_QUEUE_MIN_UNSET)
+        (void)fmt_snprintf(qmin, sizeof qmin, "%u", (unsigned)st.queue_min);
+
+    emitf(c, "rx      packets %u  lost %u  late %u\n", (unsigned)st.rx_packets, (unsigned)st.rx_lost,
+          (unsigned)st.rx_late);
+    emitf(c, "rx      reorder %u  dup %u  overflow %u\n", (unsigned)st.rx_reordered, (unsigned)st.rx_dup,
+          (unsigned)st.rx_overflow);
+    emitf(c, "rx      resync %u  long gap %u\n", (unsigned)st.rx_resync, (unsigned)st.rx_long_gap);
+    emitf(c, "play    underrun %u  replayed %u\n", (unsigned)st.rx_underrun, (unsigned)st.rx_main_stall);
+    emitf(c, "eth rx  ring full %u  overrun %u  crc %u\n", (unsigned)a->eth.counters.rx_ring_full,
+          (unsigned)a->eth.counters.rx_overrun, (unsigned)a->eth.counters.rx_crc);
+    /* The step is named by its trace point (platform_hal.h APP_TRACE_*): 01xx loop steps, 02xx-06xx scheduler tasks. */
+    emitf(c, "loop    pop gap max %u ms  step max %u ms at %04x\n", (unsigned)a->loop.pop_gap_max_ms,
+          (unsigned)a->loop.step_max_ms, (unsigned)a->loop.step_max_where);
+    emitf(c, "queue   now %u  min %s  max %u  start %u  depth %u\n", (unsigned)a->rtp.queue_len, qmin,
+          (unsigned)st.queue_max, (unsigned)a->rtp.jitter_start, (unsigned)a->rtp.jitter_depth);
+    if (st.delay_valid)
+        emitf(c, "delay   %u ms  max %u ms\n", (unsigned)st.delay_cur_ms, (unsigned)st.delay_max_ms);
+    else
+        emit(c, "delay   -\n");
+    if (st.rx_rate_khz != 0 && st.rx_frames != 0) {
+        const uint32_t tenths = ((uint32_t)st.rx_frames * 10u + st.rx_rate_khz / 2u) / st.rx_rate_khz;
+        emitf(c, "frame   %u @ %u kHz (%u.%u ms)\n", (unsigned)st.rx_frames, (unsigned)st.rx_rate_khz,
+              (unsigned)(tenths / 10u), (unsigned)(tenths % 10u));
+    } else {
+        emit(c, "frame   -\n");
+    }
+}
+
 static void audio_action(struct console_actions *c, enum console_action action, const char args[][CONSOLE_LINE_BUFFER], uint8_t key)
 {
     struct app *a = c->app;
@@ -996,9 +1034,23 @@ static void audio_action(struct console_actions *c, enum console_action action, 
         tone_note(c, key == '7' ? 1u : 0u, (uint16_t)parse_dec(args[0]), (uint8_t)parse_dec(args[1]), (uint16_t)parse_dec(args[2]));
         break;
     case CONSOLE_ACTION_AUDIO_TONE_OFF: audio_control_tone_stop(&a->audio, false); break;
-    default:
+    case CONSOLE_ACTION_AUDIO_SHOW_LEVELS:
         a->mixer.sw.debug_levels = !a->mixer.sw.debug_levels;
         reply_on(c, "levels", a->mixer.sw.debug_levels);
+        break;
+    case CONSOLE_ACTION_AUDIO_RTP_STATS:
+        audio_rtp_stats(c);
+        break;
+    case CONSOLE_ACTION_AUDIO_RTP_STATS_RESET:
+        /* The Ethernet counters are diagnostics only: clearing them here lines them up with the RTP statistics. */
+        rtp_stats_reset(&a->rtp);
+        a->eth.counters.rx_ring_full = 0;
+        a->eth.counters.rx_overrun = 0;
+        a->eth.counters.rx_crc = 0;
+        loop_timing_reset(&a->loop);
+        emit(c, "rtp stats reset\n");
+        break;
+    default:
         break;
     }
     if (action <= CONSOLE_ACTION_AUDIO_RTP) {
@@ -1055,6 +1107,7 @@ static int run(void *ctx, enum console_action action, uint8_t key, const char ar
     case CONSOLE_ACTION_AUDIO_IDLE: case CONSOLE_ACTION_AUDIO_OPEN: case CONSOLE_ACTION_AUDIO_BYPASS:
     case CONSOLE_ACTION_AUDIO_RTP: case CONSOLE_ACTION_AUDIO_TONE_1000_LOCAL: case CONSOLE_ACTION_AUDIO_TONE_1000_REMOTE:
     case CONSOLE_ACTION_AUDIO_TONE_LOCAL: case CONSOLE_ACTION_AUDIO_TONE_OFF: case CONSOLE_ACTION_AUDIO_SHOW_LEVELS:
+    case CONSOLE_ACTION_AUDIO_RTP_STATS: case CONSOLE_ACTION_AUDIO_RTP_STATS_RESET:
         audio_action(c, action, args, key);
         break;
     case CONSOLE_ACTION_CODEC_INIT: audio_control_codec_init(&a->audio); break;

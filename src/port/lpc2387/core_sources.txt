@@ -36,6 +36,7 @@ src/io/ext_io.c
 src/io/timers.c
 src/io/ptt_marker.c
 src/app/scheduler.c
+src/app/loop_timing.c
 src/app/status_led.c
 src/net/net_info.c
 src/net/wifi.c
