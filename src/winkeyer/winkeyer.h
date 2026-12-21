@@ -1,12 +1,27 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* WinKeyer (K1EL WK2 style) serial emulation of the RRC-1258 control panel.
+/* WinKeyer (K1EL WK2, revision 23) serial emulation of the RRC-1258 control panel.
  *
  * A host logging program talks WinKeyer over any of the three serial ports
  * that are set to WinKeyer mode. This module parses the byte stream, queues
  * text in a 128 byte buffer and keys it out as Morse, one element at a time,
  * from a 1 ms tick. Everything the outside world sees goes through the HAL:
  * serial bytes to the host, key events to the remote radio, the local
- * sidetone, the speed source and the call state. There are no globals. */
+ * sidetone, the speed source and the call state. There are no globals.
+ *
+ * Deviation from v2.95, which reports revision 23 but keys only part of it:
+ * this engine follows the WK2 host protocol where v2.95 ignored it. The host's
+ * weighting, dit/dah ratio, keying compensation, first extension, Farnsworth,
+ * letterspace and contest spacing shape the keying; "|" inserts half a dit;
+ * the WinKeyer prosign characters are keyed; status bytes carry the busy,
+ * wait, break-in and XOFF bits, and busy always ends with an idle status once
+ * the buffer has played out; a letter is echoed once it has been sent; clear
+ * buffer and paddle break-in end the character in progress; host text that
+ * arrives during break-in is ignored. All timing is done here: the key events
+ * sent to the radio keep the v2.95 format.
+ *
+ * Kept from v2.95 although a WinKeyer differs: the host interface is never
+ * closed (text, status and echo work without admin "open", so keying goes on
+ * when the unit restarts under a host program that keeps its port open). */
 #ifndef RRC_WINKEYER_H
 #define RRC_WINKEYER_H
 
@@ -22,6 +37,10 @@
 #define WINKEYER_STATUS_IDLE 0xC0u
 #define WINKEYER_STATUS_BUSY 0xC4u
 #define WINKEYER_STATUS_BREAKIN_BUSY 0xC6u  /* paddle took over the key */
+#define WINKEYER_STATUS_WAIT 0x10u          /* status bit: a 1Ah wait is running */
+#define WINKEYER_STATUS_XOFF 0x01u          /* status bit: buffer more than 2/3 full */
+#define WINKEYER_XOFF_LEVEL 85u             /* XOFF while more than this many bytes are queued */
+#define WINKEYER_PATTERN_MAX 8u             /* longest element string + NUL */
 #define WINKEYER_SPEED_POT_BASE 0x80u       /* speed pot byte: 0x80 | (wpm - min) & 0x3F */
 #define WINKEYER_GET_VALUES_LEN 15u         /* admin "get values" reply, all zero */
 
@@ -54,6 +73,8 @@ struct winkeyer_hal {
     void (*key_event)(void *ctx, const struct winkeyer_key_event *event);
     /* Play a local sidetone burst. */
     void (*sidetone)(void *ctx, uint16_t hz, uint8_t volume, uint16_t duration_ms);
+    /* Ends a sidetone early with a short fade (the tune's key-up). May be NULL. */
+    void (*sidetone_stop)(void *ctx);
     /* Console debug text, printed as it comes: fragments carry their own line ends. May be NULL. */
     void (*print)(void *ctx, const char *text);
 };
@@ -68,8 +89,22 @@ struct winkeyer_config {
     bool debug;               /* console toggle "winkeyer-debug" */
 };
 
+/* Keying parameters set by the host. They apply from the command that sets them until the
+ * host opens or closes the interface again; then the neutral values below return. */
+struct winkeyer_keying {
+    uint8_t weight;          /* 03h, 10..90 %, 50 = none */
+    uint8_t ratio;           /* 17h, 33..66 (50 = 1:3); 0 = the unit's dah setting */
+    uint8_t key_comp_ms;     /* 11h, added to every element */
+    uint8_t first_ext_ms;    /* 10h, added to the first element after an idle key */
+    uint8_t farnsworth_wpm;  /* 0Dh, character speed; 0 = off */
+    uint8_t ptt_tail;        /* 04h tail, 10 ms steps (PTT tail for the first extension) */
+    uint8_t letterspace;     /* X1MODE letterspace, 0..15: extra letter space in 2 % steps */
+    bool contest_spacing;    /* mode bit 0: word space 6 dits instead of 7 */
+};
+
 struct winkeyer {
     struct winkeyer_config config;
+    struct winkeyer_keying keying;
     struct winkeyer_hal hal;
 
     uint8_t ring[WINKEYER_BUFFER_SIZE];
@@ -94,7 +129,19 @@ struct winkeyer {
     uint16_t countdown_ms;     /* time left in the current element + gap */
     uint32_t now_ms;           /* internal clock, +1 per tick */
     uint8_t event_sequence;
-    const char *pattern;       /* remaining elements of the current character */
+    uint8_t elements;          /* remaining elements of the current character, packed; <= 1 = none */
+    bool first_element;        /* the next element starts a character */
+    bool paused;               /* 06h: no new character starts */
+    bool ptt_on;               /* host keying holds the transmitter: the next element gets no first extension */
+    uint32_t ptt_drop_ms;      /* PTT falls after this time if nothing is queued: last key-up or space end + tail delay */
+    uint8_t echo_char;         /* character to echo once it has been sent */
+    uint16_t echo_in_ms;       /* time until echo_char is sent; 0 = no echo pending */
+    uint8_t last_status;       /* last status byte the host was sent */
+    uint16_t skip_bytes;       /* admin "load EEPROM" data still to discard */
+    uint32_t last_event_ms;    /* latest timestamp of the key events sent (a key-up may be stamped ahead) */
+    bool tune;                 /* 0Bh 01h: key held down until 0Bh 00h */
+    uint32_t tune_refresh_ms;  /* next repeated key-down of the tune */
+    uint32_t tune_end_ms;      /* the tune lets go here at the latest */
 };
 
 void winkeyer_init(struct winkeyer *wk, const struct winkeyer_config *config,
@@ -116,7 +163,8 @@ void winkeyer_paddle(struct winkeyer *wk, bool active);
  * 0 for wpm 0. */
 uint8_t winkeyer_dit_ms(unsigned wpm);
 
-/* Morse elements ('.' and '-') of a character byte; "" when the byte has none. */
-const char *winkeyer_pattern(uint8_t character);
+/* Morse elements ('.' and '-') of a character byte into `out`; "" when the byte has none
+ * (space and "|" are timing, not elements). Returns the number of elements. */
+size_t winkeyer_pattern(uint8_t character, char out[WINKEYER_PATTERN_MAX]);
 
 #endif

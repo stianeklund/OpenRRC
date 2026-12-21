@@ -139,6 +139,9 @@ static void wk_key_event(void *c, const struct winkeyer_key_event *e)
 
 static void wk_sidetone(void *c, uint16_t hz, uint8_t volume, uint16_t duration_ms) { cwk_tone_start(c, hz, volume, duration_ms); }
 
+enum { WK_SIDETONE_FADE_MS = 5 };   /* the tone voice's own ramp */
+static void wk_sidetone_stop(void *c) { cwk_tone_release(c, WK_SIDETONE_FADE_MS); }
+
 /* The engine reads the keyer's 12 byte block as it stands. */
 static void winkeyer_refresh_config(struct app *a)
 {
@@ -215,7 +218,8 @@ void app_keyer_bind(struct app *a)
         .sidetone_hz = WINKEYER_DEFAULT_SIDETONE_HZ, .sidetone_volume = WINKEYER_DEFAULT_SIDETONE_VOLUME,
         .key_param = WINKEYER_DEFAULT_KEY_PARAM}, &(const struct winkeyer_hal){.ctx = a, .serial_write = wk_serial_write,
         .port_is_winkeyer = wk_port_is_winkeyer, .speed_wpm = wk_speed, .call_active = wk_call_active,
-        .key_event = wk_key_event, .sidetone = wk_sidetone, .print = wk_print});
+        .key_event = wk_key_event, .sidetone = wk_sidetone, .sidetone_stop = wk_sidetone_stop,
+        .print = wk_print});
     cw_keyer_init(&a->keyer, &KEYER_DATA_DEFAULTS, &(const struct cw_keyer_hal){
         .ctx = a, .send_ack = cwk_send_ack, .send_key_event = cwk_send_event, .output_set = cwk_output,
         .keyer_ptt = cwk_ptt, .sidetone_start = cwk_tone_start, .sidetone_release = cwk_tone_release, .paddle_hook = cwk_paddle, .log = app_log_hook});

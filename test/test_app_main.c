@@ -59,6 +59,8 @@ struct fake {
     uint8_t *clobber;           /* n_poll overwrites this buffer once (a datagram arriving during a DNS wait) */
     size_t clobber_len;
     bool dns_done;
+    uint8_t key_events[64][9];  /* timed key event datagrams sent on the radio control socket (type byte + 8 bytes) */
+    unsigned key_event_count;
 };
 
 static void note(struct fake *f, const char *fmt, unsigned v)
@@ -238,6 +240,12 @@ static void n_close(void *c, enum platform_socket s) { (void)c; (void)s; }
 static bool n_send(void *c, enum platform_socket s, const uint8_t ip[4], uint16_t port, const uint8_t *d, size_t n)
 {
     (void)ip; (void)port; (void)d; (void)n;
+    if (s == PLATFORM_SOCKET_RADIO && n == 9 && d[0] == RC_MSG_TIMED_A) {
+        struct fake *f = c;
+
+        if (f->key_event_count < sizeof f->key_events / sizeof f->key_events[0])
+            memcpy(f->key_events[f->key_event_count++], d, 9);
+    }
     if (s == PLATFORM_SOCKET_SIP) {
         struct fake *f = c;
 
@@ -962,6 +970,190 @@ static void paddle_hook_reaches_the_winkeyer(void)
     CHECK(app_instance.uart[UART_ID_3].tx_count >= 1);
 }
 
+/* A host program on a WinKeyer COM port: the bytes it sends are read by the receive interrupt, the replies the app
+ * queues are taken by the transmit interrupt (the line is always ready). */
+struct host_line {
+    uint8_t in[64];
+    unsigned len, pos;
+    uint8_t out[64];
+    unsigned out_len;
+};
+static uint8_t hl_lsr(void *c) { const struct host_line *l = c; return (uint8_t)((l->pos < l->len ? 0x01u : 0u) | 0x20u); }
+static uint8_t hl_rbr(void *c) { struct host_line *l = c; return l->pos < l->len ? l->in[l->pos++] : 0; }
+static void hl_thr(void *c, uint8_t b)
+{
+    struct host_line *l = c;
+
+    if (l->out_len < sizeof l->out)
+        l->out[l->out_len++] = b;
+}
+
+static void host_attach(struct uart_port *p, struct host_line *l)
+{
+    memset(l, 0, sizeof *l);
+    p->hal.ctx = l;
+    p->hal.read_lsr = hl_lsr;
+    p->hal.read_rbr = hl_rbr;
+    p->hal.write_thr = hl_thr;
+    uart_port_isr(p, 0x02);                          /* drop what was queued before the host was listening */
+    l->out_len = 0;
+}
+
+/* Send bytes from the host and let the main loop take them (one byte per pass, no time passes), then collect the replies. */
+static void host_send(struct uart_port *p, struct host_line *l, const uint8_t *d, size_t n)
+{
+    memcpy(l->in, d, n);
+    l->len = (unsigned)n;
+    l->pos = 0;
+    uart_port_isr(p, 0x04);
+    for (size_t i = 0; i < n; ++i)
+        app_poll(&app_instance);
+    CHECK_EQ_INT(0, p->rx_count);
+    uart_port_isr(p, 0x02);
+}
+
+#define HOST_SEND(p, l, ...)                                     \
+    do {                                                         \
+        const uint8_t bytes_[] = {__VA_ARGS__};                  \
+        host_send((p), (l), bytes_, sizeof bytes_);              \
+    } while (0)
+
+/* Run `ms` 1 ms ticks with the main loop, the transmit interrupt taking the replies. */
+static void host_run_ms(struct uart_port *p, unsigned ms)
+{
+    for (unsigned i = 0; i < ms; ++i) {
+        app_tick_1ms(&app_instance);
+        app_poll(&app_instance);
+        uart_port_isr(p, 0x02);
+    }
+}
+
+static uint32_t key_event_time(const struct fake *f, unsigned i)
+{
+    const uint8_t *e = f->key_events[i];
+
+    return (uint32_t)e[1] | (uint32_t)e[2] << 8 | (uint32_t)e[3] << 16 | (uint32_t)e[4] << 24;
+}
+
+/* A keyer-enabled panel in a call to the radio, COM2 in function 8. */
+static void winkeyer_panel_in_a_call(struct fake *f)
+{
+    const struct sip_peer radio = {{10, 0, 0, 9}, 13000};
+    struct sip_msg ok;
+
+    start(f, true);
+    f->keyer_on = true;
+    f->com2_mode = 8;
+    f->link_up = true;
+    (void)app_boot(&app_instance);
+    run_ms(1100);                                    /* the 1 s task opens the radio control socket */
+    sip_session_command(&app_instance.sip, SIP_CMD_CALL, "1258@10.0.0.9");
+    memset(&ok, 0, sizeof ok);
+    ok.method = SIP_METHOD_RESPONSE;
+    ok.status = 200;
+    ok.cseq_method = SIP_METHOD_INVITE;
+    ok.sdp.audio_port = 13001;
+    sip_session_receive(&app_instance.sip, &ok, &radio);
+    f->key_event_count = 0;
+}
+
+/* Text a host sends on COM2 in function 8 goes through the main loop to the WinKeyer engine, and the radio unit gets one timed
+ * key event datagram per key edge: type 5, little-endian timestamp, key state, key delay byte, dit length, sequence. The host's
+ * weighting shapes the elements until the host closes the interface; then neutral keying returns. */
+static void winkeyer_text_from_a_com_port_keys_the_radio(void)
+{
+    struct fake f;
+    struct host_line host;
+    struct uart_port *com2 = &app_instance.uart[UART_ID_3];
+    uint32_t t0;
+
+    winkeyer_panel_in_a_call(&f);
+    CHECK_EQ_INT(SIP_STATE_IN_CALL, app_instance.sip.state);
+    host_attach(com2, &host);
+    HOST_SEND(com2, &host, 0x00, 0x02);              /* host open */
+    CHECK_EQ_INT(1, host.out_len);
+    CHECK_EQ_INT(23, host.out[0]);                   /* WK2 revision 23 */
+    HOST_SEND(com2, &host, 0x02, 20, 0x17, 50, 0x03, 60);   /* 20 wpm, ratio 1:3, weighting 60 */
+    CHECK_EQ_INT(1, host.out_len);                   /* none of these reply */
+    t0 = app_instance.winkeyer.now_ms;
+    HOST_SEND(com2, &host, 'I', 'E');
+    host_run_ms(com2, 1 + 600);
+    /* dit 1200 / 20 = 60 ms; weighting 60 makes a dit 60 * 60 / 50 = 72 ms and takes the extra 12 ms from the space after
+     * it: I = 72 on, 48 off, 72 on, 180 - 12 = 168 letter space; E = 72 on, 168 */
+    CHECK_EQ_INT(6, f.key_event_count);
+    for (unsigned i = 0; i < f.key_event_count && i < 6; ++i) {
+        CHECK_EQ_INT(RC_MSG_TIMED_A, f.key_events[i][0]);
+        CHECK_EQ_INT(i % 2 == 0 ? 1 : 0, f.key_events[i][5]);
+        CHECK_EQ_INT(50, f.key_events[i][6]);                    /* the keyer block's key delay, 50 ms by default */
+        CHECK_EQ_INT(60, f.key_events[i][7]);
+        CHECK_EQ_INT(i + 1, f.key_events[i][8]);
+    }
+    CHECK_EQ_INT(t0 + 1, key_event_time(&f, 0));                 /* starts on the next tick */
+    CHECK_EQ_INT(t0 + 1 + 72, key_event_time(&f, 1));
+    CHECK_EQ_INT(t0 + 1 + 120, key_event_time(&f, 2));           /* 72 + 48 */
+    CHECK_EQ_INT(t0 + 1 + 192, key_event_time(&f, 3));
+    CHECK_EQ_INT(t0 + 1 + 360, key_event_time(&f, 4));           /* 192 + 168 */
+    CHECK_EQ_INT(t0 + 1 + 432, key_event_time(&f, 5));
+    CHECK_EQ_INT(3, host.out_len);                               /* busy, then idle once the letter gap after E is over */
+    CHECK_EQ_INT(0xC4, host.out[1]);
+    CHECK_EQ_INT(0xC0, host.out[2]);
+
+    HOST_SEND(com2, &host, 0x00, 0x03);              /* host close: neutral keying again */
+    CHECK_EQ_INT(3, host.out_len);
+    CHECK_EQ_INT(50, app_instance.winkeyer.keying.weight);
+    t0 = app_instance.winkeyer.now_ms;
+    HOST_SEND(com2, &host, 'E');
+    host_run_ms(com2, 1 + 60 + 180);
+    CHECK_EQ_INT(8, f.key_event_count);
+    CHECK_EQ_INT(t0 + 1, key_event_time(&f, 6));
+    CHECK_EQ_INT(t0 + 1 + 60, key_event_time(&f, 7));            /* 60 ms dit, no weighting */
+    CHECK_EQ_INT(8, f.key_events[7][8]);
+    CHECK_EQ_INT(5, host.out_len);                               /* busy and idle again */
+    CHECK_EQ_INT(0xC4, host.out[3]);
+    CHECK_EQ_INT(0xC0, host.out[4]);
+}
+
+/* Tune from a host on a COM port: 0Bh 01h sends a key-down to the radio at once and repeats it, 0Bh 00h a key-up. */
+static void winkeyer_tune_keys_the_radio(void)
+{
+    struct fake f;
+    struct host_line host;
+    struct uart_port *com2 = &app_instance.uart[UART_ID_3];
+
+    winkeyer_panel_in_a_call(&f);
+    host_attach(com2, &host);
+    HOST_SEND(com2, &host, 0x00, 0x02);              /* host open */
+    host_run_ms(com2, 5);
+    f.key_event_count = 0;
+    HOST_SEND(com2, &host, 0x0B, 0x01);
+    host_run_ms(com2, 1);
+    CHECK_EQ_INT(1, f.key_event_count);
+    CHECK_EQ_INT(1, f.key_events[0][5]);
+    host_run_ms(com2, 600);
+    CHECK_EQ_INT(3, f.key_event_count);              /* repeated at 250 and 500 ms */
+    HOST_SEND(com2, &host, 0x0B, 0x00);
+    host_run_ms(com2, 1);
+    CHECK_EQ_INT(4, f.key_event_count);
+    CHECK_EQ_INT(0, f.key_events[3][5]);
+}
+
+/* The engine's replies go back on the COM port the host uses: echo test, status request and the speed pot byte. */
+static void winkeyer_replies_reach_the_host_port(void)
+{
+    struct fake f;
+    struct host_line host;
+    struct uart_port *com2 = &app_instance.uart[UART_ID_3];
+
+    winkeyer_panel_in_a_call(&f);
+    host_attach(com2, &host);
+    HOST_SEND(com2, &host, 0x00, 0x04, 0x55, 0x00, 0x02, 0x15);   /* echo test 55h, host open, status */
+    CHECK_EQ_INT(3, host.out_len);
+    CHECK_EQ_INT(0x55, host.out[0]);
+    CHECK_EQ_INT(23, host.out[1]);
+    CHECK_EQ_INT(0xC0, host.out[2]);
+    CHECK_EQ_INT(0, app_instance.uart[UART_ID_0].tx_count);         /* COM1 is not in function 8 */
+}
+
 /* The debug menu switches reach the modules that read them; every one starts off. */
 static void debug_flags_reach_their_readers(void)
 {
@@ -1569,6 +1761,9 @@ int main(void)
     RUN(winkeyer_serves_the_com_ports_in_function_8);
     RUN(com_trace_lines_follow_the_switches);
     RUN(paddle_hook_reaches_the_winkeyer);
+    RUN(winkeyer_text_from_a_com_port_keys_the_radio);
+    RUN(winkeyer_replies_reach_the_host_port);
+    RUN(winkeyer_tune_keys_the_radio);
     RUN(link_edge_runs_once);
     RUN(link_start_slot_waits_for_link);
     RUN(stun_gate_opens_on_first_link_up);

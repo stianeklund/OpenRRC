@@ -470,6 +470,47 @@ static void test_generate_space_and_word_end(void)
     CHECK_EQ_INT(3, k.ck.event_count);
 }
 
+/* A key held by repeated key-down events (the WinKeyer tune repeats it every 250 ms) stays down past the 1 s release
+ * for a key with no new event, and goes up with the key-up; without the repeats it is released after 1 s. */
+static void test_replay_holds_a_repeated_key_down(void)
+{
+    struct fixture f;
+    uint8_t wire[CWK_EVENT_WIRE_LEN];
+    struct cwk_event e = {1000, 1, 10, 60, 1};
+
+    setup(&f, false);
+    run(&f, 3);
+    cwk_event_encode(&e, wire);
+    CHECK(cw_keyer_event_rx(&f.ck, wire, sizeof wire, false));
+    for (unsigned i = 1; i <= 12; ++i) {        /* 3 s of key-downs, 250 ms apart */
+        run(&f, 250);
+        CHECK(f.ck.key_down);
+        e.tick += 250;
+        e.seq = (uint8_t)(i + 1u);
+        cwk_event_encode(&e, wire);
+        CHECK(cw_keyer_event_rx(&f.ck, wire, sizeof wire, false));
+    }
+    run(&f, 250);
+    CHECK(f.ck.key_down);
+    e.tick += 250;
+    e.key = 0;
+    e.seq = 14;
+    cwk_event_encode(&e, wire);
+    CHECK(cw_keyer_event_rx(&f.ck, wire, sizeof wire, false));
+    run(&f, 20);
+    CHECK(!f.ck.key_down);
+
+    e.tick += 100;                              /* a single key-down is let go after 1 s */
+    e.key = 1;
+    e.seq = 15;
+    cwk_event_encode(&e, wire);
+    CHECK(cw_keyer_event_rx(&f.ck, wire, sizeof wire, false));
+    run(&f, 200);
+    CHECK(f.ck.key_down);
+    run(&f, 1000);
+    CHECK(!f.ck.key_down);
+}
+
 static void test_replay_timing(void)
 {
     struct fixture f;
@@ -992,6 +1033,7 @@ int main(void)
     RUN(test_generate_events);
     RUN(test_generate_space_and_word_end);
     RUN(test_replay_timing);
+    RUN(test_replay_holds_a_repeated_key_down);
     RUN(test_replay_without_delay_plays_late_events_at_once);
     RUN(test_replay_resync_and_seq_error);
     RUN(test_replay_aligned_clock_is_kept);
