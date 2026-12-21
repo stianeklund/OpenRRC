@@ -116,10 +116,11 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
 /* Preformatted, escaped `snap->message`. */
 void web_page_dyndns(struct html_sink *out, const struct web_snapshot *snap);
 
-/* Help and forms. */
-void web_page_help_settings(struct html_sink *out, const struct web_snapshot *snap, const char *query);
+/* Help and forms. The settings and profile help is on the pages themselves; /helpsettings.htm and /profilehlp.htm answer
+ * with web_page_empty(). */
 void web_page_help_export(struct html_sink *out);
-void web_page_help_profile(struct html_sink *out, const struct web_snapshot *snap);
+/* Device role page (Maintenance): the role form, for a primary web administrator. */
+void web_page_device_role(struct html_sink *out, const struct web_snapshot *snap);
 /* Backup & firmware page (settings exports and import, application and bootloader uploads), and the confirmation page of
  * Restart device. */
 void web_page_maintenance(struct html_sink *out);

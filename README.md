@@ -72,7 +72,7 @@ uses minimal JavaScript. The previews below show the Status page with sample dat
   entered). Debug output never logs account names, passwords, or Authorization headers. Requests use User-Agent
   `OpenRRC - RRC-1258 - <version>`, and DNS status checks fall back to `example.com` when no SIP contact name is set.
   Note that DDNS updates use unencrypted HTTP, and provider compatibility has not been verified with real accounts.
-- **Web UI Device role setting:** Replaces the legacy `/setrrcdevice` GET URL with a **Device role** setting (on the Radio page) for
+- **Web UI Device role setting:** Replaces the legacy `/setrrcdevice` GET URL with a **Device role** page (under Maintenance) for
   configured primary web admins (requires JavaScript and writable settings) to switch between Radio and Control across
   all profiles without resetting defaults. This preserves existing stock functionality; whether a Radio hardware box can
   operate as a Control box (or vice versa) has not been tested.

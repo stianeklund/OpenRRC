@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Golden pages: the info, status, /exportHTML and help pages, built from worst-case snapshots (every text at the length the
+/* Golden pages: the info, status, /exportHTML and Serial ports settings pages, built from worst-case snapshots (every text at the length the
  * web server's snapshot can hold, every character the escaper changes, bytes >= 0x80, the largest numbers), must equal the
  * bytes in test/golden/ exactly, both built whole and rebuilt through windows of several sizes (the way the server streams
  * them). The files lock the current output, so a change to the row helper or the escaper that alters a single byte fails here.
@@ -246,9 +246,9 @@ static void build_status(struct html_sink *out, const void *ctx)
     web_page_status(out, ctx);
 }
 
-static void build_help_p1(struct html_sink *out, const void *ctx)
+static void build_settings_p2(struct html_sink *out, const void *ctx)
 {
-    web_page_help_settings(out, ctx, "P2");
+    (void)web_page_settings(out, ctx, NULL, "P2");   /* Serial ports, with the baud rate table (html_sink_row) */
 }
 
 /* The same writers web_server.c hands to the report (write_export_info, write_export_status). */
@@ -322,10 +322,10 @@ static void test_export_html(void)
     free(panel);
 }
 
-static void test_help_page(void)
+static void test_settings_page(void)
 {
     struct web_snapshot *snap = worst_snapshot(false);
-    check_page("help_settings_p2.htm", build_help_p1, snap);
+    check_page("settings_serial_p2.htm", build_settings_p2, snap);
     free(snap);
 }
 
@@ -361,6 +361,6 @@ int main(void)
     RUN(test_info_page);
     RUN(test_status_page);
     RUN(test_export_html);
-    RUN(test_help_page);
+    RUN(test_settings_page);
     return test_report("web_golden");
 }

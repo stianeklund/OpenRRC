@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "web/web_text.h"
 #include "web/web_ui_gen.h"
 #include "test.h"
 
@@ -60,7 +61,8 @@ static void test_frameset_title_is_escaped_and_mkii(void)
     CHECK(strstr(page, "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n") == page);
     CHECK(strstr(page, "<title>RRC-1258 MkII: Radio [&#60;Lab&#62;]</title>") != NULL);
     CHECK(strstr(page, "name=\"banner\"") && strstr(page, "src=\"left.htm\"") && strstr(page, "src=\"info.htm\""));
-    CHECK(strstr(page, "<frameset cols=\"220,*,0\">") != NULL);   /* deviation: not fixed at 420; help starts closed */
+    CHECK(strstr(page, "<frameset cols=\"220,*\">") != NULL);   /* deviation: not fixed at 420; no help frame */
+    CHECK(strstr(page, "name=\"help\"") == NULL);
     CHECK(strstr(page, "<frameset rows=\"60,*\" frameborder=\"0\" border=\"0\" framespacing=\"0\">") != NULL);
     snap->hw_rev = 3;
     snap->is_panel = true;
@@ -100,21 +102,21 @@ static void test_pages_start_with_the_html_header(void)
 static void test_menu_lists_every_page_without_login_button(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
-    static const char *const expect[] = {"'info.htm'", "'status.htm'", "'wifiscan.htm'", "'profiles'",
+    static const char *const expect[] = {"'info.htm'", "'status.htm'", "'device-role.htm'", "'profiles'",
                                          "'settings.htm?P0'", "'settings.htm?P1'", "'settings.htm?P2'",
                                          "'settings.htm?P3'", "'settings.htm?P4'", "'settings.htm?P5'",
                                          "'settings.htm?P6'", "'settings.htm?P7'", "'settings.htm?P8'",
                                          "'importBin'", "data-p=\"update.htm boot.htm\"", "'restart.htm'"};
-    static const char *const sections[] = {">Overview<", ">Configuration<", ">Diagnostics<", ">Maintenance<"};
+    static const char *const sections[] = {">Overview<", ">Station<", ">Network<", ">Maintenance<"};
     snap->info.openrrc_build = "abc1234";
     struct html_sink s = begin();
     web_page_menu(&s, snap);
     CHECK(!s.overflow);
     CHECK(strstr(page, "href=\"contents.css?v=10\"") != NULL);
-    CHECK(strstr(page, "function change_frames(main_page, help_page)") != NULL);   /* inline, not in the cached utils.js */
+    CHECK(strstr(page, "function change_frames(main_page)\n{\nparent.main.location = main_page;\nmark_page(main_page);") != NULL);   /* inline, not in the cached utils.js */
     CHECK(strstr(page, "p.indexOf(' ' + main_page + ' ') >= 0 ? 'on' : ''") != NULL);
-    CHECK(strstr(page, "var showHelp = help_page !== 'empty.htm';\nif (showHelp) parent.help.location = help_page;") != NULL);
-    CHECK(strstr(page, "fs[1].cols = !showHelp ? '220,*,0' : parent.innerWidth > 1240 ? '220,720,*' : '220,*,320';") != NULL);
+    CHECK(strstr(page, "parent.help") == NULL && strstr(page, "helpsettings.htm") == NULL && strstr(page, "profilehlp.htm") == NULL);
+    CHECK(strstr(page, "'wifiscan.htm'") == NULL);      /* opened from the Wi-Fi page */
     for (size_t i = 0; i < sizeof expect / sizeof expect[0]; ++i) {
         if (strstr(page, expect[i]) == NULL) {
             fprintf(stderr, "menu misses %s\n", expect[i]);
@@ -133,7 +135,13 @@ static void test_menu_lists_every_page_without_login_button(void)
     CHECK(strstr(page, "</nav><div class=\"foot\">OpenRRC<span>abc1234</span></div>") != NULL);
     CHECK(strstr(page, " settings<") == NULL);          /* no repeated "settings" in the captions */
     CHECK(strstr(page, "'exportHTML'") == NULL && strstr(page, "settingsHelp.htm") == NULL);   /* on Backup & firmware */
-    CHECK(strstr(page, "device-role.htm") == NULL);     /* the role is on the Radio page, not a page of its own */
+    const char *maint = strstr(page, ">Maintenance<");
+    const char *role = strstr(page, "'device-role.htm'");
+    CHECK(maint != NULL && role != NULL && maint < role);   /* the role applies to all profiles: a Maintenance page */
+    const char *net = strstr(page, ">Network<");
+    const char *wifi = strstr(page, "'settings.htm?P8'");
+    const char *ddns = strstr(page, "'settings.htm?P4'");
+    CHECK(net != NULL && wifi != NULL && ddns != NULL && net < wifi && wifi < ddns && ddns < maint);
     CHECK(strstr(page, "Firmware</a>") == NULL && strstr(page, "Backup &amp; restore</a>") == NULL);   /* one entry for both */
     CHECK(strstr(page, "<img") == NULL);                 /* the logo is in the banner */
     CHECK(strstr(page, "Log in / Status") == NULL && strstr(page, "$loginBtn") == NULL);
@@ -489,6 +497,16 @@ static void test_banner_and_apply_prompt_markup(void)
     CHECK(strstr(page, "src=\"openrrc.svg?v=2\" alt=\"OpenRRC\" width=\"110\" height=\"26\"") != NULL);
     CHECK(strstr(page, "<span><b>RRC-1258 MkII</b> / Radio &#183; &#60;Lab&#62;</span>\r\n</body>\r\n</html>\r\n") != NULL);
     CHECK(strstr(page, "microbit.se") == NULL);
+    snap->profile_exists_any = true;                       /* the active profile, once profiles are in use */
+    s = begin();
+    web_page_banner(&s, snap);
+    CHECK(strstr(page, "&#183; &#60;Lab&#62; &#183; Profile: Default</span>") != NULL);
+    snap->profile_selected = 2;
+    snap->profiles[1].exists = true;
+    snprintf(snap->profiles[1].name, sizeof snap->profiles[1].name, "Field<day>");
+    s = begin();
+    web_page_banner(&s, snap);
+    CHECK(strstr(page, "&#183; Profile: Field&#60;day&#62;</span>") != NULL);
     s = begin();
     web_page_apply_prompt(&s);
     CHECK(strstr(page, "<input type=\"submit\" value=\"Apply changes\"></form>") != NULL);
@@ -582,6 +600,7 @@ static void test_profiles_page(void)
     CHECK(strstr(page, "name=\"name1\"") != NULL);
     CHECK(strstr(page, "name=\"name0\"") == NULL);          /* profile 1 does not exist */
     CHECK(strstr(page, "name=\"useCWpot\"") != NULL);
+    CHECK(strstr(page, "</table><p><input type=\"submit\" name=\"S1\" value=\"Submit\"></p></form>") != NULL);   /* below the table */
     CHECK(strstr(page, "<a href=\"restart.htm\">Restart now</a>") != NULL);
     snap->is_panel = false;
     s = begin();
@@ -591,77 +610,85 @@ static void test_profiles_page(void)
     free(snap);
 }
 
-static void test_help_pages(void)
+/* The help is on the pages next to its controls (there is no help frame): each text shows only where it applies. */
+static void test_help_is_on_the_pages(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
     struct html_sink s = begin();
-    web_page_help_settings(&s, snap, "P2");
-    CHECK(strstr(page, "IC-R2500") != NULL);
+    CHECK(web_page_settings(&s, snap, NULL, "P2"));
+    const char *baud = strstr(page, "<details><summary>Typical baud rates</summary>");
+    CHECK(baud != NULL && strstr(page, "IC-R2500") != NULL);
+    CHECK(baud != NULL && baud < strstr(page, "<h2>COM1</h2>"));   /* under COM0 */
     snap->mini_variant = true;
     s = begin();
-    web_page_help_settings(&s, snap, "P2");
+    CHECK(web_page_settings(&s, snap, NULL, "P2"));
     CHECK(strstr(page, "IC-R2500") == NULL);
+    snap->mini_variant = false;
+
     s = begin();
-    web_page_help_settings(&s, snap, "P4");
-    CHECK(strstr(page, "'Custom'") != NULL && strstr(page, "remoterig") == NULL);
-    CHECK(strstr(page, "enter only your host name, user name and password") != NULL);
-    CHECK(strstr(page, "A server preset fills in both servers") != NULL);
+    CHECK(web_page_settings(&s, snap, NULL, "P4"));
+    CHECK(strstr(page, "'Custom'") != NULL && strstr(page, "A preset fills in both servers") != NULL);
+    CHECK(strstr(page, "takes its host name from the address the control unit calls") != NULL);
     CHECK(strstr(page, "cross the network unencrypted") != NULL);
-    snap->is_panel = true;
+    CHECK(strstr(page, "<a href=\"latestDynDNSMsg\">Last DDNS reply</a>") != NULL);
+    const char *interval = strstr(page, "name=\"checkInterval\"");
+    const char *service = strstr(page, "name=\"hostSelect\"");
+    const char *preset = strstr(page, "id=\"ddnsPreset\"");
+    const char *host = strstr(page, "name=\"hostNameOwn\"");
+    CHECK(interval != NULL && service != NULL && preset != NULL && host != NULL);
+    CHECK(interval < service && service < preset && preset < host);   /* the on/off switch first, the preset by its servers */
+
     s = begin();
-    web_page_help_settings(&s, snap, "P4");
-    CHECK(strstr(page, "self-generated") == NULL);
+    CHECK(web_page_settings(&s, snap, NULL, "P0"));
+    CHECK(strstr(page, "more than 300 seconds") != NULL);
     s = begin();
-    web_page_help_profile(&s, snap);                       /* no profile exists */
+    CHECK(web_page_settings(&s, snap, NULL, "P6"));
+    CHECK(strstr(page, "An ON/OFF button works only") != NULL);
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P8"));
+    CHECK(strstr(page, "<a href=\"wifiscan.htm\">Scan for nearby networks</a>") != NULL);
+
+    snap->is_panel = true;                                   /* the radio unit's notes stay off the control unit */
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P0"));
+    CHECK(strstr(page, "300 seconds") == NULL);
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P6"));
+    CHECK(strstr(page, "ON/OFF button") == NULL);
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P4"));
+    CHECK(strstr(page, "unencrypted") == NULL);
+
+    s = begin();
+    web_page_profiles(&s, snap, NULL);                       /* no profile exists */
     CHECK(strstr(page, "CW pot") == NULL);
     snap->profile_exists_any = true;
     s = begin();
-    web_page_help_profile(&s, snap);
-    CHECK(strstr(page, "CW pot") != NULL);
+    web_page_profiles(&s, snap, NULL);
+    CHECK(strstr(page, "<details><summary>Change profile with the CW pot</summary>") != NULL);
+    CHECK(strstr(page, "set the speed again after the restart") != NULL);
     free(snap);
 }
 
-/* The menu opens the help frame only for a page whose help has text: settings_help_has_text() must agree with
- * web_page_help_settings(), and the profiles entry with web_page_help_profile(). */
-static void test_menu_opens_help_only_for_pages_with_text(void)
+/* Wi-Fi slots 3 to 8 are folded while all of them are empty; their fields stay in the settings form either way. */
+static void test_wifi_extra_slots_fold(void)
 {
-    /* The menu entries open the help frame only for a page whose help has text:
-     * settings_help_has_text() must agree with web_page_help_settings(), and the Profiles entry with web_page_help_profile(). */
     struct web_snapshot *snap = make_snapshot(false);
-    for (unsigned variant = 0; variant < 8; ++variant) {
-        snap->is_panel = (variant & 1) != 0;
-        snap->mini_variant = (variant & 2) != 0;
-        snap->profile_exists_any = (variant & 4) != 0;
-        char *nav = calloc(1, sizeof page * 2);
-        CHECK(nav != NULL);
-        struct html_sink s = begin();
-        web_page_menu(&s, snap);
-        CHECK(!s.overflow);
-        memcpy(nav, page, strlen(page));
-        s = begin();
-        web_page_help_settings(&s, snap, "Px");             /* heading only */
-        size_t empty_len = strlen(page);
-        for (unsigned n = 0; n < WEB_PAGE_COUNT; ++n) {
-            char query[4], link[32];
-            snprintf(query, sizeof query, "P%u", n);
-            snprintf(link, sizeof link, "helpsettings.htm?P%u'", n);
-            s = begin();
-            web_page_help_settings(&s, snap, query);
-            bool has_text = strlen(page) > empty_len;
-            if (has_text != (strstr(nav, link) != NULL)) {
-                fprintf(stderr, "variant %u page %u: help text %d, link %d\n", variant, n, has_text, !has_text);
-                ++test_failures;
-            }
-        }
-        s = begin();
-        web_page_help_profile(&s, snap);
-        CHECK((strstr(page, "CW pot") != NULL) == (strstr(nav, "'profilehlp.htm'") != NULL));
-        free(nav);
-    }
+    struct html_sink s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P8"));
+    CHECK(strstr(page, "<details><summary>More networks (slots 3 to 8)</summary><table") != NULL);
+    const char *ssid8 = strstr(page, "name=\"wifiSSID8\"");
+    const char *end = strstr(page, "</form>\r\n");
+    CHECK(ssid8 != NULL && end != NULL && ssid8 < end);
+    CHECK(strstr(page, "<h2>Networks</h2>") != NULL);
+    CHECK(settings_set_string(&snap->settings, SETTING_WIFI_SSID5, "cabin"));
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P8"));
+    CHECK(strstr(page, "<details open><summary>More networks (slots 3 to 8)</summary>") != NULL);
     free(snap);
 }
 
-/* No page has tabs or collapsed groups: every section is a heading and a table in the page's one form. */
+/* No page has tabs: every section is a heading (or, folded, a summary) and a table in the page's one form. */
 static void test_sections_share_the_form(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
@@ -680,7 +707,7 @@ static void test_sections_share_the_form(void)
     const char *gain = strstr(page, "name=\"inppga\"");
     const char *end = strstr(page, "</form>\r\n");
     CHECK(head != NULL && gain != NULL && end != NULL && head < gain && gain < end);   /* inside the settings form */
-    CHECK(strstr(page, "<h2>Quality</h2>") != NULL && strstr(page, "name=\"audioQ\"") != NULL);
+    CHECK(strstr(page, "<h2>Quality and routing</h2>") != NULL && strstr(page, "name=\"audioQ\"") != NULL);
     free(snap);
 }
 
@@ -709,21 +736,48 @@ static void test_restart_prompt_asks_first(void)
     CHECK(strstr(page, "<a class=\"btn b2\" href=\"info.htm\">Cancel</a>") != NULL);
 }
 
-/* The device role form is part of the Radio settings page, after the settings form. */
-static void test_role_form_is_on_the_radio_page(void)
+/* The device role is a Maintenance page of its own (it applies to all profiles), with the destructive button style. */
+static void test_role_page(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
     snap->device_role_writable = true;
     struct html_sink s = begin();
-    CHECK(web_page_settings(&s, snap, NULL, "P1"));
+    web_page_device_role(&s, snap);
     CHECK(!s.overflow);
-    const char *form = strstr(page, "id=\"role-form\"");
-    const char *settings_end = strstr(page, "</form>\r\n");
-    CHECK(form != NULL && settings_end != NULL && settings_end < form);
-    CHECK(strstr(page, "<h2>Device role</h2>") != NULL);
+    CHECK(strstr(page, "<h1>Device role</h1>") != NULL);
+    CHECK(strstr(page, "Current role: <b>Radio</b>") != NULL);
+    CHECK(strstr(page, "<button id=\"role-save\" class=\"b3\" type=\"submit\" disabled>Save and restart</button>") != NULL);
+    CHECK(strstr(page, "act('/device-role', 'device-role', 'type=' + role.value)") != NULL);
+    snap->device_role_writable = false;
     s = begin();
-    CHECK(web_page_settings(&s, snap, NULL, "P0"));
-    CHECK(strstr(page, "role-form") == NULL);            /* only on the Radio page */
+    web_page_device_role(&s, snap);
+    CHECK(strstr(page, "role-form") == NULL && strstr(page, "requires a primary web administrator") != NULL);
+    snap->device_role_writable = true;
+    for (unsigned p = 0; p < WEB_PAGE_COUNT; ++p) {   /* on no settings page */
+        char query[4];
+        snprintf(query, sizeof query, "P%u", p);
+        s = begin();
+        CHECK(web_page_settings(&s, snap, NULL, query));
+        CHECK(strstr(page, "role-form") == NULL);
+    }
+    free(snap);
+}
+
+/* With changes waiting, the page names them at the top too, as a link (the Apply changes button below stays the one primary
+ * button). Without changes there is no notice. */
+static void test_pending_changes_notice_at_the_top(void)
+{
+    struct web_snapshot *snap = make_snapshot(true);
+    struct html_sink s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P2"));
+    CHECK(strstr(page, "Changes are waiting") == NULL);
+    snap->settings_dirty = true;
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P2"));
+    const char *notice = strstr(page, "<p class=\"sub\">Changes are waiting. <a href=\"apply.htm\">Apply changes</a>");
+    const char *form = strstr(page, "<form id=\"setfrm\"");
+    CHECK(notice != NULL && form != NULL && notice < form);
+    CHECK(strstr(page, "<input type=\"submit\" value=\"Apply changes\"></form>") != NULL);
     free(snap);
 }
 
@@ -882,6 +936,53 @@ static void test_status_call_history(void)
     free(snap);
 }
 
+static const char *size_label(void *ctx, enum settings_id id)
+{
+    (void)ctx;
+    return web_text_label(id);
+}
+
+static bool size_option(void *ctx, enum settings_id id, size_t i, char *v, size_t vc, char *c, size_t cc)
+{
+    return web_text_option((const struct web_text_params *)ctx, id, i, v, vc, c, cc);
+}
+
+/* The server builds a page again for every 1 KiB piece it sends (job_produce), so the CPU cost of a page grows with the square
+ * of its size. Each settings page, with the real captions and option lists, stays under a fixed size for both roles, with
+ * pending changes and every OpenRRC option form shown: a change that makes a page larger must raise the limit on purpose. */
+static void test_settings_pages_stay_small(void)
+{
+    /* Bytes, the larger of the two roles rounded up to 256 (2026-12-21). Audio and Serial ports are the largest: 9 and 8 pieces. */
+    static const unsigned LIMIT[WEB_PAGE_COUNT] = {
+        [WEB_PAGE_NETWORK] = 4864, [WEB_PAGE_RADIO] = 3072, [WEB_PAGE_SERIAL] = 8192, [WEB_PAGE_AUDIO] = 8704,
+        [WEB_PAGE_DDNS] = 3584, [WEB_PAGE_KEYER] = 2816, [WEB_PAGE_IO] = 2816, [WEB_PAGE_LOGINS] = 1792, [WEB_PAGE_WIFI] = 4096,
+    };
+    for (unsigned role = 0; role < 2; ++role) {
+        struct web_snapshot *snap = make_snapshot(role != 0);
+        struct web_text_params tp = {role != 0, false, 0};
+        struct web_text text = {&tp, size_label, size_option};
+        snap->settings_dirty = true;
+        snap->device_role_writable = true;
+        snap->audio_off = 0;
+        snap->rx_playout = WEB_RX_SMOOTH;
+        snap->auth = HTTP_AUTH_PRIMARY;
+        for (unsigned p = 0; p < WEB_PAGE_COUNT; ++p) {
+            char query[4];
+            snprintf(query, sizeof query, "P%u", p);
+            struct html_sink m;
+            html_sink_init_window(&m, NULL, 0, 0);
+            CHECK(web_page_settings(&m, snap, &text, query));
+            const size_t n = html_sink_finish(&m);
+            if (n > LIMIT[p]) {
+                fprintf(stderr, "%s page (%s unit): %zu bytes, limit %u\n", web_layout_page_title(p), role ? "control" : "radio", n,
+                        LIMIT[p]);
+                ++test_failures;
+            }
+        }
+        free(snap);
+    }
+}
+
 static void test_overflow_is_reported(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
@@ -912,16 +1013,18 @@ int main(void)
     RUN(test_settings_account_fields_follow_login_rule);
     RUN(test_option_callback_makes_a_select);
     RUN(test_profiles_page);
-    RUN(test_help_pages);
-    RUN(test_menu_opens_help_only_for_pages_with_text);
+    RUN(test_help_is_on_the_pages);
+    RUN(test_wifi_extra_slots_fold);
+    RUN(test_pending_changes_notice_at_the_top);
     RUN(test_sections_share_the_form);
     RUN(test_upload_forms);
     RUN(test_restart_prompt_asks_first);
-    RUN(test_role_form_is_on_the_radio_page);
+    RUN(test_role_page);
     RUN(test_dyndns_page_is_escaped_and_preformatted);
     RUN(test_info_page_rows);
     RUN(test_status_overview);
     RUN(test_status_call_history);
     RUN(test_overflow_is_reported);
+    RUN(test_settings_pages_stay_small);
     return test_report("web_pages");
 }

@@ -11,7 +11,7 @@
                  "<body><h1>401: login required</h1></body>\r\n</html>\r\n"
 
 /* Same HTTP and document structure as the v2.95 vectors, with versioned browser assets. */
-#define UI_ASSETS "<html>\r\n<head>\r\n<link rel=\"stylesheet\" type=\"text/css\" href=\"main.css?v=17\">\r\n" \
+#define UI_ASSETS "<html>\r\n<head>\r\n<link rel=\"stylesheet\" type=\"text/css\" href=\"main.css?v=20\">\r\n" \
                   "<script src=\"utils.js?v=16\"></script>\r\n"
 #define UI_HEAD_PLAIN "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n" UI_ASSETS
 #define UI_HEAD_NOCACHE "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\nExpires: -1\r\n" \

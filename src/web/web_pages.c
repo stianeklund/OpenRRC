@@ -76,12 +76,6 @@ void web_page_unit_title(struct html_sink *out, const struct web_snapshot *snap)
     html_sink_put(out, "]");
 }
 
-/* Column widths of the inner frame set: menu, main page, help. With help open on a wide window the main frame is just wide
- * enough for a settings form, so the help sits beside the form instead of at the far edge; a narrow window keeps the form
- * flexible and gives help a fixed column. */
-#define NO_HELP_COLS "220,*,0"
-#define HELP_COLS_WIDE "220,720,*"
-#define HELP_COLS "220,*,320"
 #define LANDING_PAGE "info.htm"
 
 void web_page_frameset(struct html_sink *out, const struct web_snapshot *snap)
@@ -96,79 +90,49 @@ void web_page_frameset(struct html_sink *out, const struct web_snapshot *snap)
     }
     struct frame f = {false, false, false, title};
     frame_open(out, &f);
-    /* Deviation: v2.95 has a narrow main frame beside a wide help frame, so long
-     * setting rows wrap. Here the main frame takes the free width. The help frame starts closed, and change_frames() in the
-     * menu opens it (HELP_COLS_WIDE or HELP_COLS) only for a page that has help text. The frames have no 3D borders: the style sheets draw thin
-     * rules instead, and the menu is wide enough for its longest entry on one line. */
+    /* Deviation from v2.95, which has a narrow main frame beside a help frame, so that long setting rows wrap. Here
+     * there is no help frame: the help text is on the pages themselves, and the main frame takes the free width, so it never changes width between pages. The frames have no 3D borders: the style sheets draw thin rules
+     * instead, and the menu is wide enough for its longest entry on one line. */
     html_sink_put(out, "<frameset rows=\"60,*\" frameborder=\"0\" border=\"0\" framespacing=\"0\">"
                        "<frame name=\"banner\" scrolling=\"no\" noresize target=\"contents\" src=\"banner.htm\">"
-                       "<frameset cols=\"" NO_HELP_COLS "\">"
+                       "<frameset cols=\"220,*\">"
                        "<frame name=\"contents\" target=\"main\" src=\"left.htm\">"
                        "<frame name=\"main\" src=\"" LANDING_PAGE "\">"
-                       "<frame name=\"help\">"
                        "</frameset>"
                        "<noframes><body><p>This page uses frames, but your browser does not support them.</p></body></noframes>"
                        "</frameset>");
     frame_close(out, &f);
 }
 
-/* True if helpsettings.htm?P<page> writes more than its heading (web_page_help_settings). The menu then opens the help
- * frame for the page; for the other pages it keeps the frame closed. test_web_pages checks that the two agree. */
-static bool settings_help_has_text(const struct web_snapshot *snap, unsigned page)
-{
-    switch (page) {
-    case WEB_PAGE_SERIAL: return !snap->mini_variant;
-    case WEB_PAGE_NETWORK:
-    case WEB_PAGE_DDNS:
-    case WEB_PAGE_IO: return !snap->is_panel;
-    default: return false;
-    }
-}
-
-/* Help page of a settings page, or "empty.htm" (closes the help frame) when it has no text. */
-static const char *settings_help(const struct web_snapshot *snap, unsigned page, char *buf, size_t cap)
-{
-    if (!settings_help_has_text(snap, page)) {
-        return "empty.htm";
-    }
-    (void)fmt_snprintf(buf, cap, "helpsettings.htm?P%u", page);
-    return buf;
-}
-
 /* `also`: further main pages that belong to this entry (sub-pages), so the entry stays marked on them. */
-static void menu_entry(struct html_sink *out, const char *caption, const char *main_page, const char *help_page,
-                       const char *also)
+static void menu_entry(struct html_sink *out, const char *caption, const char *main_page, const char *also)
 {
-    html_sink_printf(out, "<a href=\"javascript:change_frames('%s','%s')\"", main_page, help_page);
+    html_sink_printf(out, "<a href=\"javascript:change_frames('%s')\"", main_page);
     if (also != NULL) {
         html_sink_printf(out, " data-p=\"%s\"", also);
     }
     html_sink_printf(out, ">%s</a>\n", caption);
 }
 
-static void menu_settings(struct html_sink *out, const struct web_snapshot *snap, const char *caption, unsigned page)
+static void menu_settings(struct html_sink *out, const char *caption, unsigned page)
 {
-    char main_page[20], help[24];
+    char main_page[20];
     (void)fmt_snprintf(main_page, sizeof main_page, "settings.htm?P%u", page);
-    menu_entry(out, caption, main_page, settings_help(snap, page, help, sizeof help), NULL);
+    menu_entry(out, caption, main_page, NULL);
 }
 
 void web_page_menu(struct html_sink *out, const struct web_snapshot *snap)
 {
-    /* Deliberate deviation: OpenRRC's own navigation, grouped in four sections; the logo sits in the banner. change_frames()
-     * marks the chosen entry (class "on", or an entry whose data-p lists the page) and closes the help frame for a page without
-     * help text, without fetching an empty page for it. It stays inline here, not in the cached utils.js, so a stale cached
-     * utils.js cannot break navigation after an upgrade. */
+    /* Deliberate deviation: OpenRRC's own navigation, grouped in four sections in setup order (the station, then the network,
+     * then maintenance); the logo sits in the banner. change_frames() loads the page and marks the chosen entry (class "on", or
+     * an entry whose data-p lists the page). It stays inline here, not in the cached utils.js, so a stale cached utils.js
+     * cannot break navigation after an upgrade. */
     static const char HEAD[] =
         "<link rel=\"stylesheet\" type=\"text/css\" href=\"contents.css?v=10\">\n"
         "<script>\n"
-        "function change_frames(main_page, help_page)\n"
+        "function change_frames(main_page)\n"
         "{\n"
         "parent.main.location = main_page;\n"
-        "var showHelp = help_page !== 'empty.htm';\n"
-        "if (showHelp) parent.help.location = help_page;\n"
-        "var fs = parent.document.getElementsByTagName('frameset');\n"
-        "if (fs.length > 1) fs[1].cols = !showHelp ? '" NO_HELP_COLS "' : parent.innerWidth > 1240 ? '" HELP_COLS_WIDE "' : '" HELP_COLS "';\n"
         "mark_page(main_page);\n"
         "}\n"
         "function mark_page(main_page) {\n"
@@ -185,27 +149,27 @@ void web_page_menu(struct html_sink *out, const struct web_snapshot *snap)
     frame_open(out, &FRESH);
     html_sink_put(out, HEAD);
     html_sink_put(out, "<nav aria-label=\"Device navigation\"><div class=\"sec\">Overview</div>\n");
-    menu_entry(out, "Device info", "info.htm", "empty.htm", NULL);
-    menu_entry(out, "System status", "status.htm", "empty.htm", NULL);
-    html_sink_put(out, "<div class=\"sec\">Configuration</div>\n");
-    menu_entry(out, "Profiles", "profiles", snap->is_panel && snap->profile_exists_any ? "profilehlp.htm" : "empty.htm", NULL);
-    menu_settings(out, snap, "Radio", WEB_PAGE_RADIO);
-    menu_settings(out, snap, "Audio", WEB_PAGE_AUDIO);
-    menu_settings(out, snap, "Network", WEB_PAGE_NETWORK);
-    if (!snap->is_panel)
-        menu_settings(out, snap, "Dynamic DNS", WEB_PAGE_DDNS);
-    menu_settings(out, snap, "Wi-Fi", WEB_PAGE_WIFI);
-    menu_settings(out, snap, "Serial ports", WEB_PAGE_SERIAL);
+    menu_entry(out, "Device info", "info.htm", NULL);
+    menu_entry(out, "System status", "status.htm", NULL);
+    html_sink_put(out, "<div class=\"sec\">Station</div>\n");
+    menu_entry(out, "Profiles", "profiles", NULL);
+    menu_settings(out, "Radio", WEB_PAGE_RADIO);
+    menu_settings(out, "Audio", WEB_PAGE_AUDIO);
+    menu_settings(out, "Serial ports", WEB_PAGE_SERIAL);
     if (settings_get_number(&snap->settings, SETTING_MODE) == MODES_D_CTRL)
-        menu_entry(out, "CAT controller", "twin-cat.htm", "empty.htm", NULL);
-    menu_settings(out, snap, "Keyer", WEB_PAGE_KEYER);
-    menu_settings(out, snap, "Physical I/O", WEB_PAGE_IO);
-    html_sink_put(out, "<div class=\"sec\">Diagnostics</div>\n");
-    menu_entry(out, "Wi-Fi scan", "wifiscan.htm", "empty.htm", NULL);
+        menu_entry(out, "CAT controller", "twin-cat.htm", NULL);
+    menu_settings(out, "Keyer", WEB_PAGE_KEYER);
+    menu_settings(out, "Physical I/O", WEB_PAGE_IO);
+    html_sink_put(out, "<div class=\"sec\">Network</div>\n");
+    menu_settings(out, "Network", WEB_PAGE_NETWORK);
+    menu_settings(out, "Wi-Fi", WEB_PAGE_WIFI);   /* the Wi-Fi page links the scan */
+    if (!snap->is_panel)
+        menu_settings(out, "Dynamic DNS", WEB_PAGE_DDNS);
     html_sink_put(out, "<div class=\"sec\">Maintenance</div>\n");
-    menu_entry(out, "Backup &amp; firmware", "importBin", "empty.htm", "update.htm boot.htm");
-    menu_settings(out, snap, "Web logins", WEB_PAGE_LOGINS);
-    menu_entry(out, "Restart device", "restart.htm", "empty.htm", NULL);
+    menu_entry(out, "Backup &amp; firmware", "importBin", "update.htm boot.htm");
+    menu_settings(out, "Web logins", WEB_PAGE_LOGINS);
+    menu_entry(out, "Device role", "device-role.htm", NULL);
+    menu_entry(out, "Restart device", "restart.htm", NULL);
     const char *build = snap->info.openrrc_build;
     html_sink_put(out, "</nav><div class=\"foot\">OpenRRC");
     if (build != NULL && build[0] != '\0') {
@@ -230,6 +194,19 @@ void web_page_banner(struct html_sink *out, const struct web_snapshot *snap)
     if (unit != NULL && unit[0] != '\0') {
         html_sink_put(out, " &#183; ");
         html_sink_put_escaped(out, unit);
+    }
+    /* The settings pages edit the active profile, so the banner names it once profiles are in use. It is the profile marked
+     * in the profile table: after a switch on the Profiles page, the one the unit starts with next. */
+    if (snap->profile_exists_any) {
+        const unsigned sel = snap->profile_selected;
+        html_sink_put(out, " &#183; Profile: ");
+        if (sel == 0) {
+            html_sink_put(out, "Default");
+        } else if (sel <= WEB_PROFILE_COUNT && snap->profiles[sel - 1].exists && snap->profiles[sel - 1].name[0] != '\0') {
+            html_sink_put_escaped(out, snap->profiles[sel - 1].name);
+        } else {
+            html_sink_printf(out, "%u", sel);
+        }
     }
     html_sink_put(out, "</span>\r\n</body>\r\n");
     frame_close(out, &f);
@@ -402,20 +379,25 @@ static const char ACTION_JS[] =
     "const act = (path, action, body) => fetch(path, {method: 'POST', mode: 'same-origin',\n"
     "  headers: {'X-OpenRRC-Action': action, 'Content-Type': 'application/x-www-form-urlencoded'}, body});\n";
 
-/* The role form and its script, shown on the Radio settings page. */
-static void put_device_role(struct html_sink *out, const struct web_snapshot *snap)
+/* Device role page (Maintenance; /device-role.htm). The role applies to every profile and restarts the unit, so it is a page
+ * of its own like Restart device, with the destructive button style, not a row of the per-profile Radio page. */
+void web_page_device_role(struct html_sink *out, const struct web_snapshot *snap)
 {
-    html_sink_printf(out, "<h2>Device role</h2><p>Current role: <b>%s</b></p>\n", snap->is_panel ? "Control" : "Radio");
+    static const struct frame f = {NO_CACHE, true, false, "Device role"};
+    frame_open(out, &f);
+    html_sink_printf(out, "<main class=\"overview\"><h1>Device role</h1>"
+                          "<p class=\"desc\">Radio unit (at the transceiver) or control unit (at the operator). The role "
+                          "applies to all profiles. Changing it saves at once, disconnects active sessions and restarts the unit.</p>\n"
+                          "<p>Current role: <b>%s</b></p>\n", snap->is_panel ? "Control" : "Radio");
     if (!snap->device_role_writable) {
         html_sink_put(out, "<p>Changing the role requires a primary web administrator account and writable settings.</p>\n");
     } else {
         html_sink_printf(out, "<form id=\"role-form\"><label for=\"role\">Device role</label> "
                               "<select id=\"role\"><option value=\"radio\"%s>Radio (transceiver site)</option>"
                               "<option value=\"control\"%s>Control (operator site)</option></select> "
-                              "<button id=\"role-save\" type=\"submit\" disabled>Save and restart</button></form>\n",
+                              "<button id=\"role-save\" class=\"b3\" type=\"submit\" disabled>Save and restart</button></form>\n",
                          snap->is_panel ? "" : " selected", snap->is_panel ? " selected" : "");
-        html_sink_put(out, "<p>The role applies to all profiles. Changing it disconnects active sessions.</p>\n"
-                           "<p id=\"role-result\" role=\"status\"></p><noscript>JavaScript is required to change the role.</noscript>\n"
+        html_sink_put(out, "<p id=\"role-result\" role=\"status\"></p><noscript>JavaScript is required to change the role.</noscript>\n"
                            "<script>\n");
         html_sink_put(out, ACTION_JS);
         html_sink_put(out, "const role = document.getElementById('role');\n"
@@ -436,6 +418,8 @@ static void put_device_role(struct html_sink *out, const struct web_snapshot *sn
                            "};\n"
                            "</script>\n");
     }
+    html_sink_put(out, "</main>\n");
+    frame_close(out, &f);
 }
 
 /* OpenRRC option page of program mode 20 (not in v2.95): one checkbox per bit of enum modes_d_ts590_pass, bit i is 1 << i. The value
@@ -553,6 +537,7 @@ void web_page_wifiscan(struct html_sink *out, const struct web_snapshot *snap)
         }
         html_sink_put(out, "</table><br>\n");
     }
+    html_sink_put(out, "<p><a href=\"settings.htm?P8\">Back to Wi-Fi settings</a></p>");
     frame_close(out, &FRESH);
 }
 
@@ -566,84 +551,10 @@ void web_page_dyndns(struct html_sink *out, const struct web_snapshot *snap)
 
 /* ---- help and forms ------------------------------------------------------------------------------- */
 
-void web_page_help_settings(struct html_sink *out, const struct web_snapshot *snap, const char *query)
-{
-    frame_open(out, &PLAIN);
-    html_sink_put(out, "<h2>Settings help</h2>");
-    if (query != NULL && query[0] == 'P') {
-        switch (query[1]) {
-        case '2':
-            if (!snap->mini_variant) {
-                html_sink_put(out, "<table>\n<tr><td><b>Baud rate</b></td><td><b>Radio</b></td></tr>\n");
-                html_sink_row(out, "9600", "IC-R2500");
-                html_sink_row(out, "19200", "IC-706, FT-8800/8900");
-                html_sink_row(out, "38400", "IC-7100, IC-2820, DX-SR8");
-                html_sink_row(out, "48000", "FTM-350");
-                html_sink_row(out, "57600", "TS480, TS2000, TM-D710");
-                html_sink_row(out, "64000", "FT-100, FT-857");
-                html_sink_put(out, "</table><br>\n");
-            }
-            break;
-        case '4':
-            if (!snap->is_panel) {
-                html_sink_put(out, "<p>With 'members.dyndns.org' the unit fills in that service's servers: enter only your "
-                                   "host name, user name and password.</p>"
-                                   "<p>With 'Custom', also enter the update server of your provider and an IP check server. The "
-                                   "update server must accept a DynDNS2 update request; the IP check server must answer like "
-                                   "checkip.dyndns.org (\"Current IP Address: ...\"). A server preset fills in both servers "
-                                   "(this needs JavaScript; without it, type them in). Values already stored on the unit, for "
-                                   "example from an earlier firmware, are kept as they are.</p>"
-                                   "<p>Updates use plain HTTP: the user name and password cross the network unencrypted.</p>");
-            }
-            break;
-        case '6':
-            if (!snap->is_panel) {
-                html_sink_put(out, "<ul><li>The ON/OFF button of an output works only when its mode is On/Off.</li>"
-                                   "<li>Press Apply changes to keep the ON/OFF state after a restart.</li></ul>");
-            }
-            break;
-        case '0':
-            if (!snap->is_panel) {
-                html_sink_put(out, "<p>If the ping watchdog restarts the unit on failure, set the startup delay to more than "
-                                   "300 seconds.</p>");
-            }
-            break;
-        default:
-            break;
-        }
-    }
-    frame_close(out, &PLAIN);
-}
-
 void web_page_help_export(struct html_sink *out)
 {
     frame_open(out, &PLAIN);
     html_sink_put(out, "<b>Only the current profile is exported or imported.</b>");
-    frame_close(out, &PLAIN);
-}
-
-void web_page_help_profile(struct html_sink *out, const struct web_snapshot *snap)
-{
-    if (!snap->is_panel || !snap->profile_exists_any) {
-        web_page_empty(out);
-        return;
-    }
-    frame_open(out, &PLAIN);
-    html_sink_put(out,
-        "<p><b>Change profile with the CW pot</b></p>"
-        "<p>With this set to Yes, the CW pot selects the profile when the unit starts.</p>"
-        "<p>After a start, the three front LEDs flash a pattern that shows the current profile. To change it, turn the "
-        "CW pot either way within 7 seconds, while the LEDs flash; the LEDs then show the profile you turn to. Stop at "
-        "the profile you want: 7 seconds later the unit restarts and flashes the new pattern to confirm.</p>"
-        "<p>LED patterns, left to right (X = lit):</p>"
-        "<table><tr><th>Profile</th><th>Power (green)</th><th>Aux/Mic (red)</th><th>Aux/Mic (yellow)</th></tr>"
-        "<tr><td>Default</td><td></td><td></td><td>X</td></tr>"
-        "<tr><td>1</td><td></td><td>X</td><td></td></tr>"
-        "<tr><td>2</td><td></td><td>X</td><td>X</td></tr>"
-        "<tr><td>3</td><td>X</td><td></td><td>X</td></tr>"
-        "<tr><td>4</td><td>X</td><td>X</td><td></td></tr>"
-        "<tr><td>5</td><td>X</td><td>X</td><td>X</td></tr></table>"
-        "<p><b>If the CW pot also sets your CW speed, set the speed again after the restart.</b></p>");
     frame_close(out, &PLAIN);
 }
 
@@ -663,7 +574,7 @@ void web_page_maintenance(struct html_sink *out)
     html_sink_put(out, "<main class=\"overview\"><h1>Backup &amp; firmware</h1>"
                        "<h2 class=\"lbl\">Backup &amp; restore</h2>"
                        "<p class=\"desc\">Export and import cover the current profile only.</p>\n"
-                       "<div class=\"panels\"><section><h2>Export</h2>"
+                       "<div class=\"panels stack\"><section><h2>Export</h2>"
                        "<p class=\"sub\">The settings file can be imported again. The HTML report is for reading.</p>"
                        "<p><a class=\"btn\" href=\"exportBin\">Download settings file</a> "
                        "<a class=\"btn b2\" href=\"exportHTML\">Download HTML report</a></p></section>"
@@ -672,7 +583,7 @@ void web_page_maintenance(struct html_sink *out)
     html_sink_put(out, "</section></div>\n"
                        "<h2 class=\"lbl\">Firmware</h2>"
                        "<p class=\"desc\">Upgrade from a firmware file. The unit restarts after the upgrade.</p>\n"
-                       "<div class=\"panels\"><section><h2>Application</h2>"
+                       "<div class=\"panels stack\"><section><h2>Application</h2>"
                        "<p class=\"sub\">OpenRRC or stock RRC firmware image.</p>");
     upload_form(out, "/flash", "FIRMWARE", "Upgrade application", "");
     html_sink_put(out, "</section><section><h2>Bootloader</h2>"
@@ -784,8 +695,27 @@ void web_page_profiles(struct html_sink *out, const struct web_snapshot *snap, c
         put_option(out, "1", "Yes", yes);
         html_sink_put(out, "</select></td></tr>");
     }
-    form_row(out, "&nbsp;");
-    html_sink_put(out, "<input type=\"submit\" name=\"S1\" value=\"Submit\"></td></tr></table></form>");
+    html_sink_put(out, "</table><p><input type=\"submit\" name=\"S1\" value=\"Submit\"></p></form>");   /* below the table, as on the settings pages */
+    html_sink_put(out, "<p class=\"sub\">The settings pages edit the active profile. To keep the same network settings in every "
+                       "profile, set Use common network settings on the Network page.</p>");
+    if (snap->is_panel && snap->profile_exists_any) {
+        /* Was the help frame of this page (profilehlp.htm). */
+        html_sink_put(out,
+            "<details><summary>Change profile with the CW pot</summary>"
+            "<p>With this set to Yes, the CW pot selects the profile when the unit starts.</p>"
+            "<p>After a start, the three front LEDs flash a pattern that shows the current profile. To change it, turn the "
+            "CW pot either way within 7 seconds, while the LEDs flash; the LEDs then show the profile you turn to. Stop at "
+            "the profile you want: 7 seconds later the unit restarts and flashes the new pattern to confirm.</p>"
+            "<p>LED patterns, left to right (X = lit):</p>"
+            "<table><tr><th>Profile</th><th>Power (green)</th><th>Aux/Mic (red)</th><th>Aux/Mic (yellow)</th></tr>"
+            "<tr><td>Default</td><td></td><td></td><td>X</td></tr>"
+            "<tr><td>1</td><td></td><td>X</td><td></td></tr>"
+            "<tr><td>2</td><td></td><td>X</td><td>X</td></tr>"
+            "<tr><td>3</td><td>X</td><td></td><td>X</td></tr>"
+            "<tr><td>4</td><td>X</td><td>X</td><td></td></tr>"
+            "<tr><td>5</td><td>X</td><td>X</td><td>X</td></tr></table>"
+            "<p><b>If the CW pot also sets your CW speed, set the speed again after the restart.</b></p></details>");
+    }
     if (query != NULL && strcmp(query, "profileChanged") == 0) {
         html_sink_put(out, "<p><b>Check the settings, then restart the unit to switch to the new profile. "
                            "<a href=\"restart.htm\">Restart now</a></b></p>");
@@ -874,33 +804,34 @@ static unsigned ddns_name_rows(struct html_sink *out, const struct web_snapshot 
 }
 
 /* OpenRRC option (not in v2.95) on the Audio page: a form of its own, because the settings form above writes the v2.95 settings
- * image. It applies at once and goes to the OpenRRC options record. */
+ * image. One ON/OFF button like the receive playout options below it (not a primary button: the page keeps one, Submit or
+ * Apply changes). A click applies at once and goes to the OpenRRC options record ("audio=1" turns the stream off). */
 static void put_audio_stream(struct html_sink *out, const struct web_snapshot *snap)
 {
-    html_sink_put(out, "<h2>Audio stream</h2>\n<form id=\"as\"><label for=\"as-v\">Audio stream</label> "
-                       "<select id=\"as-v\">");
-    put_option(out, "0", "On", snap->audio_off == 0);
-    put_option(out, "1", "Off", snap->audio_off != 0);
-    html_sink_put(out, "</select> <button type=\"submit\">Save</button> <span id=\"as-r\" role=\"status\"></span>"
-                       "<p class=\"sub\">Off: this unit sends only a silent keep-alive packet about once a second and does not play the other "
+    const bool on = snap->audio_off == 0;
+    html_sink_printf(out, "<h2>Audio stream</h2>\n<form id=\"as\"><table border=\"0\"><tr><td>Audio stream</td><td>"
+                          "<input type=\"submit\" id=\"as-v\" value=\"%s\" class=\"%s\"></td></tr></table>"
+                          "<span id=\"as-r\" role=\"status\"></span>", on ? "ON" : "OFF", on ? "ok" : "bad");
+    html_sink_put(out, "<p class=\"sub\">Off: this unit sends only a silent keep-alive packet about once a second and does not play the other "
                        "unit's audio. The call, PTT and serial data go on. For digital modes whose audio does not use this link. "
-                       "Set it on both units. Applies at once and is kept after a restart.</p></form>\n<script>\n");
+                       "Set it on both units. A click applies at once and is kept after a restart.</p></form>\n<script>{\n");
     html_sink_put(out, ACTION_JS);
-    html_sink_put(out, "document.getElementById('as').onsubmit = async (e) => {\n"
+    html_sink_put(out, "const b = document.getElementById('as-v'), r = document.getElementById('as-r');\n"
+                       "const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
+                       "document.getElementById('as').onsubmit = async (e) => {\n"
                        "  e.preventDefault();\n"
-                       "  const r = document.getElementById('as-r');\n"
-                       "  const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
+                       "  const off = b.value === 'ON';\n"
                        "  try {\n"
-                       "    const s = (await act('/audio-stream', 'audio-stream', 'audio=' + document.getElementById('as-v').value)).status;\n"
-                       "    if (s === 200) say('Saved.');\n"
-                       "    else if (s === 202) say('Applied, but not saved: it is lost at the next restart.');\n"
-                       "    else say('Error: not applied. Log in again and retry.', true);\n"
+                       "    const s = (await act('/audio-stream', 'audio-stream', 'audio=' + (off ? 1 : 0))).status;\n"
+                       "    if (s !== 200 && s !== 202) return say('Error: not applied. Log in again and retry.', true);\n"
+                       "    b.value = off ? 'OFF' : 'ON'; b.className = off ? 'bad' : 'ok';\n"
+                       "    say(s === 200 ? 'Saved.' : 'Applied, but not saved: it is lost at the next restart.');\n"
                        "  } catch (_) { say('Error: connection lost.', true); }\n"
-                       "};\n</script>\n");
+                       "};\n}</script>\n");
 }
 
-/* OpenRRC receive playout options (not in v2.95), under the Audio page's settings form, right after its last section
- * (Transport tuning, with the jitter buffer). One ON/OFF button each, like the I/O page outputs: a click saves all three to
+/* OpenRRC receive playout options (not in v2.95), at the top of the Audio page after the audio stream option, above the settings
+ * form. One ON/OFF button each, like the I/O page outputs: a click saves all three to
  * the OpenRRC options record (POST /rx-playout, "rx=" and three digits). They take effect on the next call. The script sits
  * in a block of its own, so its `act` does not clash with the one of the audio stream form. */
 static void put_rx_playout(struct html_sink *out, const struct web_snapshot *snap)
@@ -918,7 +849,7 @@ static void put_rx_playout(struct html_sink *out, const struct web_snapshot *sna
     }
     html_sink_put(out, "</table><span id=\"rx-r\" role=\"status\"></span>"
                        "<p class=\"sub\">Smooth playout keeps the timing when a packet is missing. Loss concealment fills short "
-                       "gaps with quiet noise. Adaptive delay starts at the jitter delay above and follows the link. The last two "
+                       "gaps with quiet noise. Adaptive delay starts at the receive jitter delay (Transport tuning) and follows the link. The last two "
                        "include smooth playout. A click saves; it applies from the next call.</p></form>\n<script>{\n");
     html_sink_put(out, ACTION_JS);
     html_sink_put(out, "const f = document.getElementById('rx'), r = document.getElementById('rx-r');\n"
@@ -953,16 +884,89 @@ static size_t section_rows(const struct web_snapshot *snap, const struct web_sec
     return n + (sec->ddns_servers && !snap->is_panel ? 3u : 0u);
 }
 
-/* One section: a heading and a table of rows, all in the page's one form. Returns the rows written. */
+/* True if a text field of the section that the page shows holds a value: a folded section is then drawn open. */
+static bool section_has_text(const struct web_snapshot *snap, const struct web_section *sec)
+{
+    for (size_t k = 0; k < sec->count; ++k) {
+        const enum settings_id id = sec->ids[k];
+        const unsigned kind = settings_field(id)->kind;
+        if ((kind == SETTING_KIND_STRING || kind == SETTING_KIND_PASSWORD) && field_shown(snap, id)) {
+            const char *v = settings_get_string(&snap->settings, id);
+            if (v != NULL && v[0] != '\0') {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* The short help under a section (it was the help frame of v2.95 and earlier OpenRRC builds). Plain text in the page, so the
+ * page keeps its width and the help sits next to its controls. */
+static void put_note(struct html_sink *out, const struct web_snapshot *snap, enum web_note note)
+{
+    switch (note) {
+    case WEB_NOTE_PING:
+        html_sink_put(out, "<p class=\"sub\">If the ping watchdog restarts the unit on failure, set the startup delay to more "
+                           "than 300 seconds.</p>");
+        break;
+    case WEB_NOTE_BAUD:
+        if (!snap->mini_variant) {
+            html_sink_put(out, "<details><summary>Typical baud rates</summary><table>\n"
+                               "<tr><td><b>Baud rate</b></td><td><b>Radio</b></td></tr>\n");
+            html_sink_row(out, "9600", "IC-R2500");
+            html_sink_row(out, "19200", "IC-706, FT-8800/8900");
+            html_sink_row(out, "38400", "IC-7100, IC-2820, DX-SR8");
+            html_sink_row(out, "48000", "FTM-350");
+            html_sink_row(out, "57600", "TS480, TS2000, TM-D710");
+            html_sink_row(out, "64000", "FT-100, FT-857");
+            html_sink_put(out, "</table></details>\n");
+        }
+        break;
+    case WEB_NOTE_DDNS_SERVICE:
+        /* lock_peer_host (app_sip.c): with the check interval at Off, the radio unit takes its host name from the SIP requests
+         * of the control unit. */
+        html_sink_put(out, "<p class=\"sub\">Off stops the updates; the unit then takes its host name from the address the "
+                           "control unit calls. With 'members.dyndns.org' the unit fills in that service's servers. With "
+                           "'Custom', also enter your provider's update server (DynDNS2 update requests) and an IP check server "
+                           "that answers like checkip.dyndns.org (\"Current IP Address: ...\"). A preset fills in both servers "
+                           "(this needs JavaScript; without it, type them in). Values already stored on the unit are kept.</p>");
+        break;
+    case WEB_NOTE_DDNS_ACCOUNT:
+        html_sink_put(out, "<p class=\"sub\">Updates use plain HTTP: the user name and password cross the network unencrypted. "
+                           "<a href=\"latestDynDNSMsg\">Last DDNS reply</a></p>");
+        break;
+    case WEB_NOTE_OUTPUTS:
+        if (!snap->is_panel) {
+            html_sink_put(out, "<p class=\"sub\">An ON/OFF button works only when the output's mode is On/Off. Press Apply "
+                               "changes to keep its state after a restart.</p>");
+        }
+        break;
+    case WEB_NOTE_WIFI:
+        html_sink_put(out, "<p class=\"sub\"><a href=\"wifiscan.htm\">Scan for nearby networks</a>. With IP interface set to "
+                           "Auto on the Network page, the unit uses Wi-Fi when Ethernet has no link.</p>");
+        break;
+    default:
+        break;
+    }
+}
+
+/* One section: a heading and a table of rows, all in the page's one form, then its note. A folded section is a <details>
+ * element, closed while its text fields are empty; its fields are still sent with the form. Returns the rows written. */
 static unsigned put_section(struct html_sink *out, const struct web_snapshot *snap, const struct web_text *text,
                             const struct web_section *sec)
 {
     if (section_rows(snap, sec) == 0) {
         return 0;
     }
-    html_sink_put(out, "<h2>");
-    html_sink_put_escaped(out, sec->title);
-    html_sink_put(out, "</h2>");
+    if (sec->fold) {
+        html_sink_put(out, section_has_text(snap, sec) ? "<details open><summary>" : "<details><summary>");
+        html_sink_put_escaped(out, sec->title);
+        html_sink_put(out, "</summary>");
+    } else {
+        html_sink_put(out, "<h2>");
+        html_sink_put_escaped(out, sec->title);
+        html_sink_put(out, "</h2>");
+    }
     html_sink_put(out, "<table border=\"0\">");
     unsigned rows = 0;
     for (size_t k = 0; k < sec->count; ++k) {
@@ -984,6 +988,10 @@ static unsigned put_section(struct html_sink *out, const struct web_snapshot *sn
         rows += ddns_name_rows(out, snap);
     }
     html_sink_put(out, "</table>");
+    put_note(out, snap, (enum web_note)sec->note);
+    if (sec->fold) {
+        html_sink_put(out, "</details>");
+    }
     return rows;
 }
 
@@ -1005,9 +1013,17 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
     html_sink_put(out, "<H3>");
     html_sink_put_escaped(out, web_layout_page_title(page));
     html_sink_put(out, "</H3>\n");
-    /* The audio stream option has a form of its own (it goes to the OpenRRC options record), so it comes before the settings form. */
+    /* Pending changes are named at the top too: on a long page the Apply changes button at the bottom is out of sight. */
+    if (snap->settings_dirty) {
+        html_sink_put(out, "<p class=\"sub\">Changes are waiting. <a href=\"apply.htm\">Apply changes</a> saves them and "
+                           "restarts the unit.</p>\n");
+    }
+    /* The OpenRRC audio options have forms of their own (they go to the OpenRRC options record and apply at once, without
+     * Submit or Apply changes). They come first, so the settings form ends the page with its Submit button. */
     if (page == WEB_PAGE_AUDIO && snap->audio_off != WEB_AUDIO_OFF_NONE)
         put_audio_stream(out, snap);
+    if (page == WEB_PAGE_AUDIO && snap->rx_playout != WEB_RX_PLAYOUT_NONE)
+        put_rx_playout(out, snap);
     html_sink_put(out, "<form id=\"setfrm\" method=\"POST\" action=\"/settings\">");
 
     unsigned rows = 0;
@@ -1038,10 +1054,6 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
     if (snap->settings_dirty) {
         html_sink_put(out, "<form method=\"GET\" action=\"apply.htm\"><input type=\"submit\" value=\"Apply changes\"></form>");
     }
-    if (page == WEB_PAGE_RADIO)
-        put_device_role(out, snap);   /* its own form: the role is saved by a script POST and restarts the unit */
-    if (page == WEB_PAGE_AUDIO && snap->rx_playout != WEB_RX_PLAYOUT_NONE)
-        put_rx_playout(out, snap);    /* its own form, below Transport tuning: the OpenRRC options record */
     if (page == WEB_PAGE_NETWORK) {
         html_sink_put(out, "</body>\r\n");
     }

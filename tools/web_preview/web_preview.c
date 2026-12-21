@@ -64,8 +64,7 @@ static void route(struct html_sink *out, const char *path, const char *query)
     else if (strcmp(path, "/update.htm") == 0 || strcmp(path, "/boot.htm") == 0 || strcmp(path, "/importBin") == 0)
         web_page_maintenance(out);
     else if (strcmp(path, "/empty.htm") == 0) web_page_empty(out);
-    else if (strcmp(path, "/helpsettings.htm") == 0) web_page_help_settings(out, snap, query);
-    else if (strcmp(path, "/profilehlp.htm") == 0) web_page_help_profile(out, snap);
+    else if (strcmp(path, "/device-role.htm") == 0) web_page_device_role(out, snap);
     else if (strcmp(path, "/settings.htm") == 0) {
         if (!web_page_settings(out, snap, &text, query)) web_page_error(out, 400, "Bad Request");
     } else if (strcmp(path, "/restart.htm") == 0) {
@@ -96,6 +95,7 @@ int main(int argc, char **argv)
     snap->hw_rev = 7;
     snap->auth = HTTP_AUTH_PRIMARY;
     snap->audio_off = audio ? 0 : WEB_AUDIO_OFF_NONE;
+    snap->rx_playout = audio ? WEB_RX_SMOOTH : WEB_RX_PLAYOUT_NONE;
     web_snapshot_link_strings(snap);
     tparams.is_panel = panel;
     text.ctx = &tparams;

@@ -22,10 +22,24 @@ enum web_page_id {
     WEB_PAGE_COUNT = 9
 };
 
+/* A short text under a section (web_pages.c writes it; some apply to one role only). It replaces the old help frame. */
+enum web_note {
+    WEB_NOTE_NONE = 0,
+    WEB_NOTE_PING,            /* ping watchdog startup delay */
+    WEB_NOTE_BAUD,            /* typical radio baud rates, folded */
+    WEB_NOTE_DDNS_SERVICE,    /* what the check interval and the server fields do */
+    WEB_NOTE_DDNS_ACCOUNT,    /* plain HTTP, link to the last DDNS reply */
+    WEB_NOTE_OUTPUTS,         /* the ON/OFF buttons */
+    WEB_NOTE_WIFI,            /* scan link, IP interface */
+    WEB_NOTE_COUNT
+};
+
 struct web_section {
     uint8_t page;                  /* enum web_page_id */
     const char *title;
     bool ddns_servers;             /* also holds the OpenRRC DDNS server rows (radio unit) */
+    bool fold;                     /* rarely used text fields: drawn closed (<details>) while all of them are empty */
+    uint8_t note;                  /* enum web_note */
     const enum settings_id *ids;
     size_t count;
 };

@@ -1,0 +1,32 @@
+HTTP/1.0 200 OK
+Content-Type: text/html
+Expires: -1
+Cache-Control: no-cache, must-revalidate
+Pragma: no-cache
+
+<html>
+<head>
+<link rel="stylesheet" type="text/css" href="main.css?v=20">
+<script src="utils.js?v=16"></script>
+<meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<H3>Serial ports</H3>
+<form id="setfrm" method="POST" action="/settings"><h2>COM0</h2><table border="0"><tr><td>uart2BaudRate</td><td><input type="text" name="uart2BaudRate" id="uart2BaudRate" size="7" maxlength="5" value="65535"></td></tr><tr><td>uart2DataBits</td><td><input type="text" name="uart2DataBits" id="uart2DataBits" size="3" maxlength="1" value="255"></td></tr><tr><td>uart2StopBits</td><td><input type="text" name="uart2StopBits" id="uart2StopBits" size="3" maxlength="1" value="255"></td></tr><tr><td>uart2Parity</td><td><input type="text" name="uart2Parity" id="uart2Parity" size="3" maxlength="1" value="255"></td></tr><tr><td>uart2Timeout</td><td><input type="text" name="uart2Timeout" id="uart2Timeout" size="5" maxlength="3" value="255"></td></tr></table><details><summary>Typical baud rates</summary><table>
+<tr><td><b>Baud rate</b></td><td><b>Radio</b></td></tr>
+<tr><td>9600</td><td>IC-R2500</td></tr>
+<tr><td>19200</td><td>IC-706, FT-8800/8900</td></tr>
+<tr><td>38400</td><td>IC-7100, IC-2820, DX-SR8</td></tr>
+<tr><td>48000</td><td>FTM-350</td></tr>
+<tr><td>57600</td><td>TS480, TS2000, TM-D710</td></tr>
+<tr><td>64000</td><td>FT-100, FT-857</td></tr>
+</table></details>
+<h2>COM1</h2><table border="0"><tr><td>uart0Mode</td><td><input type="text" name="uart0Mode" id="uart0Mode" size="3" maxlength="1" value="255"></td></tr><tr><td>uart0BaudRate</td><td><input type="text" name="uart0BaudRate" id="uart0BaudRate" size="7" maxlength="5" value="65535"></td></tr><tr><td>uart0DataBits</td><td><input type="text" name="uart0DataBits" id="uart0DataBits" size="3" maxlength="1" value="255"></td></tr><tr><td>uart0StopBits</td><td><input type="text" name="uart0StopBits" id="uart0StopBits" size="3" maxlength="1" value="255"></td></tr><tr><td>uart0Parity</td><td><input type="text" name="uart0Parity" id="uart0Parity" size="3" maxlength="1" value="255"></td></tr><tr><td>uart0RtsCts</td><td><input type="text" name="uart0RtsCts" id="uart0RtsCts" size="3" maxlength="1" value="255"></td></tr><tr><td>uart0Terminator</td><td><input type="text" name="uart0Terminator" id="uart0Terminator" size="4" maxlength="2" value="ff"></td></tr></table><h2>COM2</h2><table border="0"><tr><td>com2Mode</td><td><input type="text" name="com2Mode" id="com2Mode" size="3" maxlength="1" value="255"></td></tr><tr><td>com2BaudRate</td><td><input type="text" name="com2BaudRate" id="com2BaudRate" size="7" maxlength="5" value="65535"></td></tr><tr><td>com2DataBits</td><td><input type="text" name="com2DataBits" id="com2DataBits" size="3" maxlength="1" value="255"></td></tr><tr><td>com2StopBits</td><td><input type="text" name="com2StopBits" id="com2StopBits" size="3" maxlength="1" value="255"></td></tr><tr><td>com2Parity</td><td><input type="text" name="com2Parity" id="com2Parity" size="3" maxlength="1" value="255"></td></tr><tr><td>com2Terminator</td><td><input type="text" name="com2Terminator" id="com2Terminator" size="4" maxlength="2" value="ff"></td></tr></table><input name="refurlen" type="hidden" value="/settings.htm?P2">
+<input id="dhcpON" type="hidden" value="255">
+<input id="dhcpIP" type="hidden" value="255.255.255.255">
+<input id="dhcpNM" type="hidden" value="255.255.255.255">
+<input id="dhcpGW" type="hidden" value="255.255.255.255">
+<input id="dhcpDNS" type="hidden" value="255.255.255.255">
+<p><input type="submit" value="Submit"></p></form>
+</body>
+</html>

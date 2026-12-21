@@ -9,7 +9,8 @@
 #include "util/fmt.h"
 
 /* GET table: order and lock flags as in v2.95. Deviations: /openrrc.svg replaces /microbit.png, the
- * locked /device-role.htm replaces the open /setrrcdevice (it leads to the role form on the Radio page; the role is changed by an authenticated POST instead), and
+ * locked /device-role.htm replaces the open /setrrcdevice (it shows the Device role page; the role is changed by an authenticated
+ * POST instead), /helpsettings.htm and /profilehlp.htm answer with an empty page (the help is on the pages themselves), and
  * the vendor service routes /pid and /rst are not served. OpenRRC addition: the locked /twin-cat.htm page and its /twin-cat POST
  * (TS-590 twin CAT pass-through option). One list gives both constant tables: the paths and lock flags
  * that http_server matches, and the route of each row. */
@@ -143,6 +144,8 @@ static bool route_reads_unit_state(enum web_route route)
     case WEB_ROUTE_BOOT:
     case WEB_ROUTE_IMPORT_FORM:
     case WEB_ROUTE_EMPTY:
+    case WEB_ROUTE_HELP_SETTINGS:
+    case WEB_ROUTE_HELP_PROFILE:
     case WEB_ROUTE_HELP_EXPORT:
     case WEB_ROUTE_REDIRECT:
     case WEB_ROUTE_APPLY_PROMPT:
@@ -324,7 +327,7 @@ static void generate(struct web_server *w, const struct web_request *rq, const s
                        "HTTP/1.1 200 OK\r\nContent-Type: image/vnd.microsoft.icon\r\nCache-Control: max-age=31536000\r\n\r\n");
         break;
     case WEB_ROUTE_INFO: web_page_info(out, snap); break;
-    case WEB_ROUTE_DEVICE_ROLE: web_page_redirect(out, "settings.htm?P1"); break;   /* the role form is on the Radio page */
+    case WEB_ROUTE_DEVICE_ROLE: web_page_device_role(out, snap); break;
     case WEB_ROUTE_TWIN_CAT: web_page_twin_cat(out, snap); break;
     case WEB_ROUTE_UPDATE:
     case WEB_ROUTE_BOOT:
@@ -334,7 +337,8 @@ static void generate(struct web_server *w, const struct web_request *rq, const s
             web_page_error(out, 400, "Bad Request");
         }
         break;
-    case WEB_ROUTE_HELP_SETTINGS: web_page_help_settings(out, snap, rq->query); break;
+    case WEB_ROUTE_HELP_SETTINGS:
+    case WEB_ROUTE_HELP_PROFILE:
     case WEB_ROUTE_EMPTY: web_page_empty(out); break;
     case WEB_ROUTE_STATUS: web_page_status(out, snap); break;
     case WEB_ROUTE_WIFISCAN: web_page_wifiscan(out, snap); break;
@@ -343,7 +347,6 @@ static void generate(struct web_server *w, const struct web_request *rq, const s
     case WEB_ROUTE_DYNDNS: web_page_dyndns(out, snap); break;
     case WEB_ROUTE_PROFILES: web_page_profiles(out, snap, rq->query); break;
     case WEB_ROUTE_HELP_EXPORT: web_page_help_export(out); break;
-    case WEB_ROUTE_HELP_PROFILE: web_page_help_profile(out, snap); break;
     case WEB_ROUTE_MESSAGE: web_page_message(out, snap->message); break;
     case WEB_ROUTE_REDIRECT: web_page_redirect(out, rq->query); break;
     case WEB_ROUTE_APPLY_PROMPT: web_page_apply_prompt(out); break;
@@ -460,15 +463,14 @@ static void respond(struct web_server *w, struct http_conn *c, const struct web_
 static unsigned route_needs(enum web_route route)
 {
     switch (route) {
-    case WEB_ROUTE_MENU: return NEED_INFO | NEED_PROFILES;   /* the build ID in the footer; the Profiles entry links its help
-                                                              * only when a profile exists */
+    case WEB_ROUTE_MENU: return NEED_INFO;                   /* the build ID in the footer */
+    case WEB_ROUTE_BANNER: return NEED_PROFILES;             /* the active profile */
     case WEB_ROUTE_INFO:
     case WEB_ROUTE_SETTINGS: return NEED_INFO;
     case WEB_ROUTE_STATUS: return NEED_STATUS;
     case WEB_ROUTE_EXPORT_HTML: return NEED_INFO | NEED_STATUS;
     case WEB_ROUTE_WIFISCAN: return NEED_WIFI;
-    case WEB_ROUTE_PROFILES:
-    case WEB_ROUTE_HELP_PROFILE: return NEED_PROFILES;
+    case WEB_ROUTE_PROFILES: return NEED_PROFILES;
     case WEB_ROUTE_DYNDNS: return NEED_DYNDNS;
     default: return 0;
     }

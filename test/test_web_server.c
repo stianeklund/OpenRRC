@@ -332,17 +332,19 @@ static void test_menu_omits_login_button_with_an_account(void)
     free(f);
 }
 
-/* The menu reads the profile table through the snapshot (take_snapshot clears it first): a control unit with a stored profile
- * links the profile help next to the Profiles page, a radio unit never does. */
-static void test_menu_links_profile_help_when_a_profile_exists(void)
+/* The banner reads the profile table through the snapshot (take_snapshot clears it first) and names the active profile once
+ * a profile exists. The old help frame addresses still answer, with an empty page. */
+static void test_banner_names_the_active_profile(void)
 {
     struct fake *f = alloc_fake(4096);
-    f->settings.raw[settings_off_device_type] = SETTINGS_DEVICE_ROLE_CONTROL;
-    get(f, 0, "/left.htm", NULL);
-    CHECK(strstr(answer(f, 0), "change_frames('profiles','profilehlp.htm')") != NULL);
-    f->settings.raw[settings_off_device_type] = SETTINGS_DEVICE_ROLE_RADIO;
+    get(f, 0, "/banner.htm", NULL);
+    CHECK(strstr(answer(f, 0), "Profile: Contest</span>") != NULL);   /* the fake selects stored profile 1 */
     get(f, 1, "/left.htm", NULL);
-    CHECK(strstr(answer(f, 1), "change_frames('profiles','empty.htm')") != NULL);
+    CHECK(strstr(answer(f, 1), "change_frames('profiles')") != NULL);
+    get(f, 2, "/profilehlp.htm", NULL);
+    CHECK(strstr(answer(f, 2), "<body>\r\n</body>") != NULL);
+    get(f, 3, "/helpsettings.htm?P2", NULL);
+    CHECK(strstr(answer(f, 3), "<body>\r\n</body>") != NULL);
     free(f);
 }
 
@@ -587,14 +589,14 @@ static void test_third_concurrent_stream_waits_for_a_slot(void)
     free(f);
 }
 
-/* The frameset loads its frames in parallel (main settings page and help page); with one snapshot slot the second
- * request waits instead of showing "Service Unavailable" in its frame. */
+/* The frameset loads its frames in parallel (banner, menu and main page); with one snapshot slot the second request waits
+ * instead of showing "Service Unavailable" in its frame. */
 static void test_single_snapshot_slot_queues_parallel_frames(void)
 {
     struct fake *f = alloc_fake(300);
     f->web.env.snapshot_count = 1;
     get(f, 0, "/exportBin", NULL);
-    get(f, 1, "/helpsettings.htm?P3", NULL);
+    get(f, 1, "/banner.htm", NULL);
     CHECK_EQ_INT(0, (int)f->out_len[1]);
     get(f, 2, "/robots.txt", NULL);                 /* needs no slot */
     CHECK(strstr(answer(f, 2), "200 OK") != NULL);
@@ -632,7 +634,7 @@ static void test_static_answers_need_no_snapshot_slot(void)
     get(f, 1, "/exportBin", NULL);   /* both snapshot slots are in use by streams */
     get(f, 2, "/robots.txt", NULL);
     CHECK(strstr(answer(f, 2), "200 OK") != NULL);
-    get(f, 3, "/main.css?v=17", NULL);    /* streamed (longer than the send buffer), without a slot */
+    get(f, 3, "/main.css?v=20", NULL);    /* streamed (longer than the send buffer), without a slot */
     drain(f, 3, 400);
     CHECK(f->closed[3]);
     CHECK(strstr(answer(f, 3), "200 OK") != NULL);
@@ -703,17 +705,17 @@ static bool fk_save_role(void *ctx, enum settings_device_role role)
 
 static void test_device_role_requires_admin_and_protected_post(void)
 {
-    {   /* the old page address only leads to the Radio page */
+    {   /* the old page address shows the Device role page */
         struct fake *g = alloc_fake(4096);
         get(g, 0, "/device-role.htm", NULL);
-        CHECK(strstr(answer(g, 0), "url=settings.htm?P1") != NULL);
+        CHECK(strstr(answer(g, 0), "<h1>Device role</h1>") != NULL);
         free(g);
     }
     static const char ADMIN[] = "Authorization: Basic YWRtaW46c2VjcmV0\r\n";
     static const char PROTECTED[] = "Authorization: Basic YWRtaW46c2VjcmV0\r\nx-openrrc-action: device-role\r\n";
     struct fake *f = alloc_fake(4096);
     f->web.env.set_device_role = fk_save_role;
-    get(f, 0, "/settings.htm?P1", NULL);
+    get(f, 0, "/device-role.htm", NULL);
     CHECK(strstr(answer(f, 0), "requires a primary web administrator account") != NULL);
     CHECK(strstr(answer(f, 0), "Save and restart") == NULL);
     post_form(f, 1, "/device-role", "type=control", "X-OpenRRC-Action: device-role\r\n");
@@ -728,7 +730,7 @@ static void test_device_role_requires_admin_and_protected_post(void)
     settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
     settings_set_string(&f->settings, SETTING_WEBUSR2, "guest");
     settings_set_string(&f->settings, SETTING_WEBPWD2, "secret");
-    get(f, 0, "/settings.htm?P1", ADMIN);
+    get(f, 0, "/device-role.htm", ADMIN);
     CHECK(strstr(answer(f, 0), "Current role: <b>Radio</b>") != NULL);
     CHECK(strstr(answer(f, 0), "Save and restart") != NULL);
     post_form(f, 1, "/device-role", "type=control", ADMIN);
@@ -824,7 +826,8 @@ static struct fake *alloc_pass_fake(uint8_t running)
     return f;
 }
 
-/* OpenRRC option "audio stream": a form of its own on the Audio page (P3), shown only where the platform offers it. */
+/* OpenRRC option "audio stream": an ON/OFF button in a form of its own on the Audio page (P3), after the settings form, shown
+ * only where the platform offers it. */
 static void test_audio_stream_on_audio_page(void)
 {
     struct fake *f = alloc_fake(8192);
@@ -834,14 +837,17 @@ static void test_audio_stream_on_audio_page(void)
 
     f = alloc_audio_fake(false);
     get(f, 0, "/settings.htm?P3", NULL);
-    CHECK(strstr(answer(f, 0), "<option value=\"0\" selected>On</option><option value=\"1\">Off</option>") != NULL);
+    const char *page = answer(f, 0);
+    const char *toggle = strstr(page, "<input type=\"submit\" id=\"as-v\" value=\"ON\" class=\"ok\">");
+    const char *setfrm = strstr(page, "<form id=\"setfrm\"");
+    CHECK(toggle != NULL && setfrm != NULL && toggle < setfrm);   /* above the settings form: Submit ends the page */
     get(f, 1, "/settings.htm?P1", NULL);                 /* only the Audio page */
     CHECK(strstr(answer(f, 1), "Audio stream") == NULL);
     free(f);
 
     f = alloc_audio_fake(true);
     get(f, 0, "/settings.htm?P3", NULL);
-    CHECK(strstr(answer(f, 0), "<option value=\"0\">On</option><option value=\"1\" selected>Off</option>") != NULL);
+    CHECK(strstr(answer(f, 0), "<input type=\"submit\" id=\"as-v\" value=\"OFF\" class=\"bad\">") != NULL);
     free(f);
 }
 
@@ -888,8 +894,8 @@ static void test_audio_stream_post(void)
     free(f);
 }
 
-/* OpenRRC receive playout options: three ON/OFF buttons on the Audio page (P3), in a form of their own after the settings
- * form, so they follow Transport tuning (the jitter buffer). Only where the platform offers them. */
+/* OpenRRC receive playout options: three ON/OFF buttons on the Audio page (P3), in a form of their own above the settings
+ * form (they apply at once; Submit ends the page). Only where the platform offers them. */
 static void test_rx_playout_on_audio_page(void)
 {
     struct fake *f = alloc_fake(8192);
@@ -900,10 +906,11 @@ static void test_rx_playout_on_audio_page(void)
     f = alloc_rx_fake(WEB_RX_SMOOTH | WEB_RX_ADAPT);
     get(f, 0, "/settings.htm?P3", NULL);
     const char *page = answer(f, 0);
-    const char *tuning = strstr(page, "<h2>Transport tuning</h2>");
-    const char *setfrm_end = tuning != NULL ? strstr(tuning, "</form>") : NULL;
+    const char *stream = strstr(page, "<h2>Audio stream</h2>");
     const char *rx = strstr(page, "<h2>Receive playout</h2>");
-    CHECK(tuning != NULL && setfrm_end != NULL && rx != NULL && rx > setfrm_end);
+    const char *setfrm = strstr(page, "<form id=\"setfrm\"");
+    CHECK(rx != NULL && setfrm != NULL && rx < setfrm);
+    CHECK(stream == NULL || stream < rx);
     CHECK(strstr(page, "<td>Smooth playout</td><td><input type=\"submit\" data-rx=\"1\" value=\"ON\" class=\"ok\">") != NULL);
     CHECK(strstr(page, "<td>Loss concealment</td><td><input type=\"submit\" data-rx=\"2\" value=\"OFF\" class=\"bad\">") != NULL);
     CHECK(strstr(page, "<td>Adaptive delay</td><td><input type=\"submit\" data-rx=\"4\" value=\"ON\" class=\"ok\">") != NULL);
@@ -1309,7 +1316,7 @@ int main(void)
     RUN(test_unknown_path_is_404);
     RUN(test_locked_pages_need_the_login);
     RUN(test_menu_omits_login_button_with_an_account);
-    RUN(test_menu_links_profile_help_when_a_profile_exists);
+    RUN(test_banner_names_the_active_profile);
     RUN(test_status_button_query_toggles_session);
     RUN(test_info_page_uses_system_info);
     RUN(test_wifiscan_profiles_dyndns);
