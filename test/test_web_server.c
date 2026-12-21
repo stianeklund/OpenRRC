@@ -380,11 +380,13 @@ static void test_wifiscan_profiles_dyndns(void)
 static void test_settings_page_and_bad_query(void)
 {
     struct fake *f = alloc_fake(16384);
-    get(f, 0, "/settings.htm?P0", NULL);
-    CHECK(strstr(answer(f, 0), "name=\"unitID\"") != NULL);
+    get(f, 0, "/settings.htm?P0", NULL);                  /* Network page */
+    CHECK(strstr(answer(f, 0), "name=\"IP\"") != NULL);
     CHECK(strstr(answer(f, 0), "id=\"dhcpIP\" type=\"hidden\" value=\"10.0.0.2\"") != NULL);
-    get(f, 1, "/settings.htm?bad", NULL);
-    CHECK(strstr(answer(f, 1), "400 Bad Request") != NULL);
+    get(f, 1, "/settings.htm?P1", NULL);                  /* Radio page */
+    CHECK(strstr(answer(f, 1), "name=\"unitID\"") != NULL);
+    get(f, 2, "/settings.htm?bad", NULL);
+    CHECK(strstr(answer(f, 2), "400 Bad Request") != NULL);
     free(f);
 }
 
@@ -454,11 +456,17 @@ static void test_init_requires_transport_and_settings(void)
 
 /* ---- actions ---------------------------------------------------------------------------------- */
 
-static void test_restart_answers_then_restarts(void)
+static void test_restart_asks_first_then_restarts(void)
 {
     struct fake *f = alloc_fake(4096);
-    get(f, 0, "/restart.htm", NULL);
-    CHECK(strstr(answer(f, 0), "The unit is restarting.") != NULL);
+    get(f, 0, "/restart.htm", NULL);   /* only a confirmation page: nothing restarts */
+    CHECK(strstr(answer(f, 0), "href=\"restart.htm?now\"") != NULL);
+    CHECK(strstr(answer(f, 0), "The unit is restarting.") == NULL);
+    CHECK_EQ_INT(0, f->restarts);
+    get(f, 1, "/restart.htm?other", NULL);
+    CHECK_EQ_INT(0, f->restarts);
+    get(f, 2, "/restart.htm?now", NULL);
+    CHECK(strstr(answer(f, 2), "The unit is restarting.") != NULL);
     CHECK_EQ_INT(1, f->restarts);
     CHECK_EQ_INT(10, f->restart_delay);
     CHECK_EQ_INT(10, f->restart_reason);
@@ -621,7 +629,7 @@ static void test_static_answers_need_no_snapshot_slot(void)
     get(f, 1, "/exportBin", NULL);   /* both snapshot slots are in use by streams */
     get(f, 2, "/robots.txt", NULL);
     CHECK(strstr(answer(f, 2), "200 OK") != NULL);
-    get(f, 3, "/main.css?v=16", NULL);    /* streamed (longer than the send buffer), without a slot */
+    get(f, 3, "/main.css?v=17", NULL);    /* streamed (longer than the send buffer), without a slot */
     drain(f, 3, 400);
     CHECK(f->closed[3]);
     CHECK(strstr(answer(f, 3), "200 OK") != NULL);
@@ -634,7 +642,7 @@ static void test_static_answers_need_no_snapshot_slot(void)
 static void test_streamed_restart_page_waits_for_the_last_piece(void)
 {
     struct fake *f = alloc_fake(40);   /* the answer needs several pieces */
-    get(f, 0, "/restart.htm", NULL);
+    get(f, 0, "/restart.htm?now", NULL);
     CHECK_EQ_INT(0, f->restarts);
     drain(f, 0, 100);
     CHECK(f->closed[0]);
@@ -692,11 +700,17 @@ static bool fk_save_role(void *ctx, enum settings_device_role role)
 
 static void test_device_role_requires_admin_and_protected_post(void)
 {
+    {   /* the old page address only leads to the Radio page */
+        struct fake *g = alloc_fake(4096);
+        get(g, 0, "/device-role.htm", NULL);
+        CHECK(strstr(answer(g, 0), "url=settings.htm?P1") != NULL);
+        free(g);
+    }
     static const char ADMIN[] = "Authorization: Basic YWRtaW46c2VjcmV0\r\n";
     static const char PROTECTED[] = "Authorization: Basic YWRtaW46c2VjcmV0\r\nx-openrrc-action: device-role\r\n";
     struct fake *f = alloc_fake(4096);
     f->web.env.set_device_role = fk_save_role;
-    get(f, 0, "/device-role.htm", NULL);
+    get(f, 0, "/settings.htm?P1", NULL);
     CHECK(strstr(answer(f, 0), "requires a primary web administrator account") != NULL);
     CHECK(strstr(answer(f, 0), "Save and restart") == NULL);
     post_form(f, 1, "/device-role", "type=control", "X-OpenRRC-Action: device-role\r\n");
@@ -711,7 +725,7 @@ static void test_device_role_requires_admin_and_protected_post(void)
     settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
     settings_set_string(&f->settings, SETTING_WEBUSR2, "guest");
     settings_set_string(&f->settings, SETTING_WEBPWD2, "secret");
-    get(f, 0, "/device-role.htm", ADMIN);
+    get(f, 0, "/settings.htm?P1", ADMIN);
     CHECK(strstr(answer(f, 0), "Current role: <b>Radio</b>") != NULL);
     CHECK(strstr(answer(f, 0), "Save and restart") != NULL);
     post_form(f, 1, "/device-role", "type=control", ADMIN);
@@ -788,8 +802,8 @@ static struct fake *alloc_pass_fake(uint8_t running)
     return f;
 }
 
-/* OpenRRC option "audio stream": a form of its own at the end of the Advanced page (P3), shown only where the platform offers it. */
-static void test_audio_stream_on_advanced_page(void)
+/* OpenRRC option "audio stream": a form of its own on the Audio page (P3), shown only where the platform offers it. */
+static void test_audio_stream_on_audio_page(void)
 {
     struct fake *f = alloc_fake(8192);
     get(f, 0, "/settings.htm?P3", NULL);
@@ -799,7 +813,7 @@ static void test_audio_stream_on_advanced_page(void)
     f = alloc_audio_fake(false);
     get(f, 0, "/settings.htm?P3", NULL);
     CHECK(strstr(answer(f, 0), "<option value=\"0\" selected>On</option><option value=\"1\">Off</option>") != NULL);
-    get(f, 1, "/settings.htm?P1", NULL);                 /* only the Advanced page */
+    get(f, 1, "/settings.htm?P1", NULL);                 /* only the Audio page */
     CHECK(strstr(answer(f, 1), "Audio stream") == NULL);
     free(f);
 
@@ -1216,7 +1230,7 @@ int main(void)
     RUN(test_asset_hook_serves_binary_with_cache_head);
     RUN(test_real_assets_logo_is_gzip_favicon_is_plain);
     RUN(test_init_requires_transport_and_settings);
-    RUN(test_restart_answers_then_restarts);
+    RUN(test_restart_asks_first_then_restarts);
     RUN(test_apply_saves_and_restarts_with_reason_9);
     RUN(test_vendor_rst_and_pid_routes_are_absent);
     RUN(test_export_bin_streams_in_pieces_and_roundtrips);
@@ -1232,7 +1246,7 @@ int main(void)
     RUN(test_device_role_restarts_only_after_save);
     RUN(test_twin_cat_page_and_menu);
     RUN(test_twin_cat_post);
-    RUN(test_audio_stream_on_advanced_page);
+    RUN(test_audio_stream_on_audio_page);
     RUN(test_audio_stream_post);
     RUN(test_settings_post_changes_value_and_redirects);
     RUN(test_settings_post_without_refurl_answers_apply_prompt);

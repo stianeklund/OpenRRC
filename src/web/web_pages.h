@@ -25,8 +25,7 @@ enum {
     WEB_WIFI_MAX = 32,
     WEB_SSID_MAX = 33,
     WEB_PROFILE_COUNT = 5,
-    WEB_PROFILE_NAME_MAX = 26,   /* 25 characters + NUL */
-    WEB_SETTINGS_PAGES = 9
+    WEB_PROFILE_NAME_MAX = 26    /* 25 characters + NUL */
 };
 
 struct web_wifi_network {
@@ -103,7 +102,6 @@ void web_page_utils_js(struct html_sink *out);
 /* Data pages. */
 void web_page_info_table(struct html_sink *out, const struct system_info_data *info);   /* body only */
 void web_page_info(struct html_sink *out, const struct web_snapshot *snap);
-void web_page_device_role(struct html_sink *out, const struct web_snapshot *snap);
 /* OpenRRC option page of program mode 20 (Kenwood CAT controller): the filter bit and its pass-through groups. */
 void web_page_twin_cat(struct html_sink *out, const struct web_snapshot *snap);
 void web_page_status(struct html_sink *out, const struct web_snapshot *snap);
@@ -119,9 +117,10 @@ void web_page_dyndns(struct html_sink *out, const struct web_snapshot *snap);
 void web_page_help_settings(struct html_sink *out, const struct web_snapshot *snap, const char *query);
 void web_page_help_export(struct html_sink *out);
 void web_page_help_profile(struct html_sink *out, const struct web_snapshot *snap);
-/* Firmware page (application and bootloader uploads) and Backup & restore page (exports and settings import). */
-void web_page_firmware(struct html_sink *out);
-void web_page_backup(struct html_sink *out);
+/* Backup & firmware page (settings exports and import, application and bootloader uploads), and the confirmation page of
+ * Restart device. */
+void web_page_maintenance(struct html_sink *out);
+void web_page_restart_prompt(struct html_sink *out);
 
 /* Answers with a text of their own. `text` is placed in the body as given (callers pass trusted
  * markup or escape it first); no-cache. */

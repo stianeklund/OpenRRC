@@ -9,7 +9,7 @@
 #include "util/fmt.h"
 
 /* GET table: order and lock flags as in v2.95. Deviations: /openrrc.svg replaces /microbit.png, the
- * locked /device-role.htm replaces the open /setrrcdevice (the role is changed by an authenticated POST instead), and
+ * locked /device-role.htm replaces the open /setrrcdevice (it leads to the role form on the Radio page; the role is changed by an authenticated POST instead), and
  * the vendor service routes /pid and /rst are not served. OpenRRC addition: the locked /twin-cat.htm page and its /twin-cat POST
  * (TS-590 twin CAT pass-through option). One list gives both constant tables: the paths and lock flags
  * that http_server matches, and the route of each row. */
@@ -320,11 +320,11 @@ static void generate(struct web_server *w, const struct web_request *rq, const s
                        "HTTP/1.1 200 OK\r\nContent-Type: image/vnd.microsoft.icon\r\nCache-Control: max-age=31536000\r\n\r\n");
         break;
     case WEB_ROUTE_INFO: web_page_info(out, snap); break;
-    case WEB_ROUTE_DEVICE_ROLE: web_page_device_role(out, snap); break;
+    case WEB_ROUTE_DEVICE_ROLE: web_page_redirect(out, "settings.htm?P1"); break;   /* the role form is on the Radio page */
     case WEB_ROUTE_TWIN_CAT: web_page_twin_cat(out, snap); break;
     case WEB_ROUTE_UPDATE:
-    case WEB_ROUTE_BOOT: web_page_firmware(out); break;
-    case WEB_ROUTE_IMPORT_FORM: web_page_backup(out); break;
+    case WEB_ROUTE_BOOT:
+    case WEB_ROUTE_IMPORT_FORM: web_page_maintenance(out); break;
     case WEB_ROUTE_SETTINGS:
         if (!web_page_settings(out, snap, &w->env.text, rq->query)) {
             web_page_error(out, 400, "Bad Request");
@@ -343,6 +343,7 @@ static void generate(struct web_server *w, const struct web_request *rq, const s
     case WEB_ROUTE_MESSAGE: web_page_message(out, snap->message); break;
     case WEB_ROUTE_REDIRECT: web_page_redirect(out, rq->query); break;
     case WEB_ROUTE_APPLY_PROMPT: web_page_apply_prompt(out); break;
+    case WEB_ROUTE_RESTART_PROMPT: web_page_restart_prompt(out); break;
     case WEB_ROUTE_RESTART:
     case WEB_ROUTE_APPLY:
     default:
@@ -483,6 +484,10 @@ static void prepare_action(struct web_server *w, struct web_snapshot *snap, stru
 
     switch (rq->route) {
     case WEB_ROUTE_RESTART:
+        if (strcmp(rq->query, "now") != 0) {   /* a plain /restart.htm asks first */
+            rq->route = WEB_ROUTE_RESTART_PROMPT;
+            return;
+        }
         set_message(snap, "The unit is restarting.\r\n", false);
         plan_restart(rq, 10, 10);
         break;

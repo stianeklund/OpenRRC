@@ -111,6 +111,7 @@ src/net/tcp_router.c
 src/web/egi.c
 src/web/web_assets.c
 src/web/web_text.c
+src/web/web_layout.c
 src/web/web_pages.c
 src/web/web_server.c
 src/io/rtc_time.c

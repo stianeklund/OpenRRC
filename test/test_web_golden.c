@@ -248,7 +248,7 @@ static void build_status(struct html_sink *out, const void *ctx)
 
 static void build_help_p1(struct html_sink *out, const void *ctx)
 {
-    web_page_help_settings(out, ctx, "P1");
+    web_page_help_settings(out, ctx, "P2");
 }
 
 /* The same writers web_server.c hands to the report (write_export_info, write_export_status). */
@@ -325,7 +325,7 @@ static void test_export_html(void)
 static void test_help_page(void)
 {
     struct web_snapshot *snap = worst_snapshot(false);
-    check_page("help_settings_p1.htm", build_help_p1, snap);
+    check_page("help_settings_p2.htm", build_help_p1, snap);
     free(snap);
 }
 

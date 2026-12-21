@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Page generators. */
 #include "web/web_pages.h"
+#include "web/web_layout.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,10 +102,9 @@ static void test_menu_lists_every_page_without_login_button(void)
     struct web_snapshot *snap = make_snapshot(false);
     static const char *const expect[] = {"'info.htm'", "'status.htm'", "'wifiscan.htm'", "'profiles'",
                                          "'settings.htm?P0'", "'settings.htm?P1'", "'settings.htm?P2'",
-                                         "'settings.htm?P3'", "'settings.htm?P5'", "'settings.htm?P6'",
-                                         "'settings.htm?P7'", "data-p=\"settings.htm?P4 settings.htm?P8\"",
-                                         "'importBin'", "'update.htm'", "data-p=\"boot.htm\"", "'device-role.htm'",
-                                         "'restart.htm'"};
+                                         "'settings.htm?P3'", "'settings.htm?P4'", "'settings.htm?P5'",
+                                         "'settings.htm?P6'", "'settings.htm?P7'", "'settings.htm?P8'",
+                                         "'importBin'", "data-p=\"update.htm boot.htm\"", "'restart.htm'"};
     static const char *const sections[] = {">Overview<", ">Configuration<", ">Diagnostics<", ">Maintenance<"};
     snap->info.openrrc_build = "abc1234";
     struct html_sink s = begin();
@@ -132,7 +132,9 @@ static void test_menu_lists_every_page_without_login_button(void)
     CHECK(strstr(page, "a[i].setAttribute('aria-current', 'page');") != NULL);
     CHECK(strstr(page, "</nav><div class=\"foot\">OpenRRC<span>abc1234</span></div>") != NULL);
     CHECK(strstr(page, " settings<") == NULL);          /* no repeated "settings" in the captions */
-    CHECK(strstr(page, "'exportHTML'") == NULL && strstr(page, "settingsHelp.htm") == NULL);   /* on Backup & restore */
+    CHECK(strstr(page, "'exportHTML'") == NULL && strstr(page, "settingsHelp.htm") == NULL);   /* on Backup & firmware */
+    CHECK(strstr(page, "device-role.htm") == NULL);     /* the role is on the Radio page, not a page of its own */
+    CHECK(strstr(page, "Firmware</a>") == NULL && strstr(page, "Backup &amp; restore</a>") == NULL);   /* one entry for both */
     CHECK(strstr(page, "<img") == NULL);                 /* the logo is in the banner */
     CHECK(strstr(page, "Log in / Status") == NULL && strstr(page, "$loginBtn") == NULL);
     free(snap);
@@ -186,7 +188,7 @@ static void test_static_assets(void)
     CHECK(strstr(css, "input.bad{color:var(--ink);border-color:var(--bd)}") != NULL);
     CHECK(strstr(css, "height:32px") != NULL && strstr(css, "--on-btn:#f7f8f8") != NULL && strstr(css, "--on-btn:#fff") == NULL);
     CHECK(strstr(css, ".warn") == NULL);   /* no warning-coloured buttons */
-    CHECK(strstr(css, "input.ok") != NULL && strstr(css, ".bn{") != NULL && strstr(css, ".tabs a.on") != NULL);
+    CHECK(strstr(css, "input.ok") != NULL && strstr(css, ".bn{") != NULL && strstr(css, ".bad") != NULL);
     CHECK(strstr(css, ".acc summary") != NULL && strstr(css, ".m{font:12px var(--mono)}") != NULL);
     CHECK(strstr(css, "border-radius:7px") != NULL);
     CHECK(strstr(css, "@font-face") == NULL && strstr(css, "url(") == NULL);   /* nothing else to fetch */
@@ -372,7 +374,7 @@ static void expect_windows_equal_whole(const struct web_snapshot *snap, const ch
 static void test_windowed_sink_reproduces_pages_piecewise(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
-    for (char digit = '0'; digit < '0' + WEB_SETTINGS_PAGES; ++digit) {
+    for (char digit = '0'; digit < '0' + WEB_PAGE_COUNT; ++digit) {
         char query[3] = {'P', digit, '\0'};
         expect_windows_equal_whole(snap, query);
     }
@@ -392,10 +394,9 @@ static void test_settings_page_rows_follow_table(void)
     CHECK(!s.overflow);
     CHECK(strstr(page, "<form id=\"setfrm\" method=\"POST\" action=\"/settings\">") != NULL);
     CHECK(strstr(page, "name=\"IP\"") != NULL);
-    CHECK(strstr(page, "name=\"unitID\"") != NULL);
-    CHECK(strstr(page, "name=\"CMDPort\"") == NULL);      /* page 1 or later */
-    CHECK(strstr(page, "type=\"password\" name=\"webpwd1\" id=\"Qwebpwd1\"") != NULL);
-    CHECK(strstr(page, "swapPwdMode('Qwebpwd1',this)") != NULL);
+    CHECK(strstr(page, "name=\"unitID\"") == NULL);       /* Radio page */
+    CHECK(strstr(page, "name=\"CMDPort\"") != NULL);      /* Ports and protocol section of the Network page */
+    CHECK(strstr(page, "name=\"SIPPort\"") != NULL);      /* Ports and protocol, with the other ports */
     CHECK(strstr(page, "name=\"refurlen\" type=\"hidden\" value=\"/settings.htm?P0\"") != NULL);
     CHECK(strstr(page, "id=\"dhcpIP\" type=\"hidden\" value=\"10.0.0.5\"") != NULL);
     CHECK(strstr(page, "<p><input type=\"submit\" value=\"Submit\"></p></form>") != NULL);   /* no name: not posted */
@@ -406,6 +407,7 @@ static void test_settings_page_rows_follow_table(void)
     s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P0"));
     CHECK(strstr(page, "<input type=\"submit\" value=\"Apply changes\"></form>") != NULL);   /* primary button, drawn by main.css */
+    CHECK(strstr(page, "<p><input type=\"submit\" value=\"Submit\" class=\"b2\"></p></form>") != NULL);   /* then Submit is secondary */
     CHECK(strstr(page, "style=") == NULL);
     free(snap);
 }
@@ -432,7 +434,7 @@ static void test_ddns_page_has_server_rows(void)
     CHECK(strstr(page, "getElementById('hostSelect').value='1'") != NULL);
     s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P0"));
-    CHECK(strstr(page, "ddnsServer") == NULL);            /* page 4 only */
+    CHECK(strstr(page, "ddnsServer") == NULL);            /* the Dynamic DNS page only */
     snap->is_panel = true;
     s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P4"));
@@ -517,7 +519,7 @@ static void test_settings_value_is_escaped(void)
     struct web_snapshot *snap = make_snapshot(false);
     settings_set_string(&snap->settings, SETTING_UNIT_ID, "\"><script>");
     struct html_sink s = begin();
-    CHECK(web_page_settings(&s, snap, NULL, "P0"));
+    CHECK(web_page_settings(&s, snap, NULL, "P1"));
     CHECK(strstr(page, "<script>") == NULL);
     CHECK(strstr(page, "&#34;&#62;&#60;script&#62;") != NULL);
     free(snap);
@@ -530,12 +532,14 @@ static void test_settings_account_fields_follow_login_rule(void)
     settings_set_string(&snap->settings, SETTING_WEBPWD1, "pw");
     snap->auth = HTTP_AUTH_SECONDARY;
     struct html_sink s = begin();
-    CHECK(web_page_settings(&s, snap, NULL, "P0"));
+    CHECK(web_page_settings(&s, snap, NULL, "P7"));
     CHECK(strstr(page, "name=\"webusr1\"") == NULL);       /* a guest does not see the primary account */
     snap->auth = HTTP_AUTH_PRIMARY;
     s = begin();
-    CHECK(web_page_settings(&s, snap, NULL, "P0"));
+    CHECK(web_page_settings(&s, snap, NULL, "P7"));
     CHECK(strstr(page, "name=\"webusr1\"") != NULL);
+    CHECK(strstr(page, "type=\"password\" name=\"webpwd1\" id=\"Qwebpwd1\"") != NULL);
+    CHECK(strstr(page, "swapPwdMode('Qwebpwd1',this)") != NULL);
     free(snap);
 }
 
@@ -591,11 +595,11 @@ static void test_help_pages(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
     struct html_sink s = begin();
-    web_page_help_settings(&s, snap, "P1");
+    web_page_help_settings(&s, snap, "P2");
     CHECK(strstr(page, "IC-R2500") != NULL);
     snap->mini_variant = true;
     s = begin();
-    web_page_help_settings(&s, snap, "P1");
+    web_page_help_settings(&s, snap, "P2");
     CHECK(strstr(page, "IC-R2500") == NULL);
     s = begin();
     web_page_help_settings(&s, snap, "P4");
@@ -621,28 +625,23 @@ static void test_help_pages(void)
  * web_page_help_settings(), and the profiles entry with web_page_help_profile(). */
 static void test_menu_opens_help_only_for_pages_with_text(void)
 {
-    /* The menu entries and the Network tabs open the help frame only for a page whose help has text:
+    /* The menu entries open the help frame only for a page whose help has text:
      * settings_help_has_text() must agree with web_page_help_settings(), and the Profiles entry with web_page_help_profile(). */
     struct web_snapshot *snap = make_snapshot(false);
     for (unsigned variant = 0; variant < 8; ++variant) {
         snap->is_panel = (variant & 1) != 0;
         snap->mini_variant = (variant & 2) != 0;
         snap->profile_exists_any = (variant & 4) != 0;
-        size_t nav_len = 0;
         char *nav = calloc(1, sizeof page * 2);
         CHECK(nav != NULL);
         struct html_sink s = begin();
         web_page_menu(&s, snap);
         CHECK(!s.overflow);
         memcpy(nav, page, strlen(page));
-        nav_len = strlen(page);
-        s = begin();
-        CHECK(web_page_settings(&s, snap, NULL, "P0"));   /* the Network tabs */
-        memcpy(nav + nav_len, page, strlen(page));
         s = begin();
         web_page_help_settings(&s, snap, "Px");             /* heading only */
         size_t empty_len = strlen(page);
-        for (unsigned n = 0; n < WEB_SETTINGS_PAGES; ++n) {
+        for (unsigned n = 0; n < WEB_PAGE_COUNT; ++n) {
             char query[4], link[32];
             snprintf(query, sizeof query, "P%u", n);
             snprintf(link, sizeof link, "helpsettings.htm?P%u'", n);
@@ -662,43 +661,70 @@ static void test_menu_opens_help_only_for_pages_with_text(void)
     free(snap);
 }
 
-static void test_network_tabs(void)
+/* No page has tabs or collapsed groups: every section is a heading and a table in the page's one form. */
+static void test_sections_share_the_form(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
-    for (unsigned page_no = 0; page_no < WEB_SETTINGS_PAGES; ++page_no) {
-        char query[4], on[64];
+    for (unsigned page_no = 0; page_no < WEB_PAGE_COUNT; ++page_no) {
+        char query[4];
         snprintf(query, sizeof query, "P%u", page_no);
         struct html_sink s = begin();
         CHECK(web_page_settings(&s, snap, NULL, query));
-        const bool network = page_no == 0 || page_no == 4 || page_no == 8;
-        CHECK((strstr(page, "<nav class=\"tabs\">") != NULL) == network);
-        if (network) {
-            snprintf(on, sizeof on, "href=\"settings.htm?P%u\" onclick=\"return nav(this,'", page_no);
-            const char *tab = strstr(page, on);
-            CHECK(tab != NULL && strstr(tab, "')\" class=\"on\">") != NULL);
-            CHECK(strstr(page, "<H3>Network</H3>") != NULL);
-            CHECK(strstr(page, ">IP</a>") && strstr(page, ">Dynamic DNS</a>") && strstr(page, ">Wi-Fi</a>"));
-        }
+        CHECK(strstr(page, "class=\"tabs\"") == NULL);
+        CHECK(strstr(page, "<H3>") != NULL);
     }
+    struct html_sink s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P3"));
+    CHECK(strstr(page, "<details") == NULL);
+    const char *head = strstr(page, "<h2>Codec levels</h2><table");
+    const char *gain = strstr(page, "name=\"inppga\"");
+    const char *end = strstr(page, "</form>\r\n");
+    CHECK(head != NULL && gain != NULL && end != NULL && head < gain && gain < end);   /* inside the settings form */
+    CHECK(strstr(page, "<h2>Quality</h2>") != NULL && strstr(page, "name=\"audioQ\"") != NULL);
     free(snap);
 }
 
 static void test_upload_forms(void)
 {
     struct html_sink s = begin();
-    web_page_firmware(&s);
+    web_page_maintenance(&s);
     CHECK(!s.overflow);
-    CHECK(strstr(page, "<h1>Firmware</h1>") != NULL);
+    CHECK(strstr(page, "<h1>Backup &amp; firmware</h1>") != NULL);
     const char *app = strstr(page, "<form method=\"POST\" action=\"/flash\" enctype=\"multipart/form-data\"><input type=\"file\" name=\"FIRMWARE\">");
     const char *boot = strstr(page, "<form method=\"POST\" action=\"/flash\" enctype=\"multipart/form-data\"><input type=\"file\" name=\"BOOTWARE\">");
     CHECK(app != NULL && boot != NULL && app < boot);
     CHECK(strstr(page, "value=\"Upgrade bootloader\" class=\"b3\"") != NULL);   /* destructive: red outline */
-    s = begin();
-    web_page_backup(&s);
-    CHECK(!s.overflow);
     CHECK(strstr(page, "action=\"/importSettings\" enctype=\"multipart/form-data\"><input type=\"file\" name=\"SETTINGS\">") != NULL);
     CHECK(strstr(page, "href=\"exportBin\"") != NULL && strstr(page, "href=\"exportHTML\"") != NULL);
     CHECK(strstr(page, "current profile only") != NULL);
+}
+
+static void test_restart_prompt_asks_first(void)
+{
+    struct html_sink s = begin();
+    web_page_restart_prompt(&s);
+    CHECK(!s.overflow);
+    CHECK(strstr(page, "<h1>Restart device</h1>") != NULL);
+    CHECK(strstr(page, "<a class=\"btn b3\" href=\"restart.htm?now\">Restart now</a>") != NULL);   /* destructive button */
+    CHECK(strstr(page, "<a class=\"btn b2\" href=\"info.htm\">Cancel</a>") != NULL);
+}
+
+/* The device role form is part of the Radio settings page, after the settings form. */
+static void test_role_form_is_on_the_radio_page(void)
+{
+    struct web_snapshot *snap = make_snapshot(false);
+    snap->device_role_writable = true;
+    struct html_sink s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P1"));
+    CHECK(!s.overflow);
+    const char *form = strstr(page, "id=\"role-form\"");
+    const char *settings_end = strstr(page, "</form>\r\n");
+    CHECK(form != NULL && settings_end != NULL && settings_end < form);
+    CHECK(strstr(page, "<h2>Device role</h2>") != NULL);
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P0"));
+    CHECK(strstr(page, "role-form") == NULL);            /* only on the Radio page */
+    free(snap);
 }
 
 static void test_dyndns_page_is_escaped_and_preformatted(void)
@@ -888,8 +914,10 @@ int main(void)
     RUN(test_profiles_page);
     RUN(test_help_pages);
     RUN(test_menu_opens_help_only_for_pages_with_text);
-    RUN(test_network_tabs);
+    RUN(test_sections_share_the_form);
     RUN(test_upload_forms);
+    RUN(test_restart_prompt_asks_first);
+    RUN(test_role_form_is_on_the_radio_page);
     RUN(test_dyndns_page_is_escaped_and_preformatted);
     RUN(test_info_page_rows);
     RUN(test_status_overview);

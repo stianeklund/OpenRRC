@@ -9,15 +9,11 @@
 #include "util/fw_atoi.h"
 #include "web/web_ui_gen.h"
 #include "web/web_forms.h"
+#include "web/web_layout.h"
 #include "radio/modes_d.h"
 #include "util/fmt.h"
 
 #define NO_CACHE true
-
-/* Page headings in OpenRRC's own words. IP (P0), Dynamic DNS (P4) and Wi-Fi (P8) are one "Network" page with tabs. */
-static const char *const PAGE_TITLES[WEB_SETTINGS_PAGES] = {
-    "Network", "Radio", "Serial ports", "Advanced", "Network", "Keyer", "Physical I/O", "Network tools", "Network"
-};
 
 void web_snapshot_link_strings(struct web_snapshot *snap)
 {
@@ -121,10 +117,10 @@ void web_page_frameset(struct html_sink *out, const struct web_snapshot *snap)
 static bool settings_help_has_text(const struct web_snapshot *snap, unsigned page)
 {
     switch (page) {
-    case 1: return !snap->mini_variant;
-    case 4:
-    case 6:
-    case 7: return !snap->is_panel;
+    case WEB_PAGE_SERIAL: return !snap->mini_variant;
+    case WEB_PAGE_NETWORK:
+    case WEB_PAGE_DDNS:
+    case WEB_PAGE_IO: return !snap->is_panel;
     default: return false;
     }
 }
@@ -139,7 +135,7 @@ static const char *settings_help(const struct web_snapshot *snap, unsigned page,
     return buf;
 }
 
-/* `also`: further main pages that belong to this entry (tabs and sub-pages), so the entry stays marked on them. */
+/* `also`: further main pages that belong to this entry (sub-pages), so the entry stays marked on them. */
 static void menu_entry(struct html_sink *out, const char *caption, const char *main_page, const char *help_page,
                        const char *also)
 {
@@ -150,12 +146,11 @@ static void menu_entry(struct html_sink *out, const char *caption, const char *m
     html_sink_printf(out, ">%s</a>\n", caption);
 }
 
-static void menu_settings(struct html_sink *out, const struct web_snapshot *snap, const char *caption, unsigned page,
-                          const char *also)
+static void menu_settings(struct html_sink *out, const struct web_snapshot *snap, const char *caption, unsigned page)
 {
     char main_page[20], help[24];
     (void)fmt_snprintf(main_page, sizeof main_page, "settings.htm?P%u", page);
-    menu_entry(out, caption, main_page, settings_help(snap, page, help, sizeof help), also);
+    menu_entry(out, caption, main_page, settings_help(snap, page, help, sizeof help), NULL);
 }
 
 void web_page_menu(struct html_sink *out, const struct web_snapshot *snap)
@@ -163,7 +158,7 @@ void web_page_menu(struct html_sink *out, const struct web_snapshot *snap)
     /* Deliberate deviation: OpenRRC's own navigation, grouped in four sections; the logo sits in the banner. change_frames()
      * marks the chosen entry (class "on", or an entry whose data-p lists the page) and closes the help frame for a page without
      * help text, without fetching an empty page for it. It stays inline here, not in the cached utils.js, so a stale cached
-     * utils.js cannot break navigation after an upgrade. Settings tabs call it through parent.contents. */
+     * utils.js cannot break navigation after an upgrade. */
     static const char HEAD[] =
         "<link rel=\"stylesheet\" type=\"text/css\" href=\"contents.css?v=10\">\n"
         "<script>\n"
@@ -194,21 +189,22 @@ void web_page_menu(struct html_sink *out, const struct web_snapshot *snap)
     menu_entry(out, "System status", "status.htm", "empty.htm", NULL);
     html_sink_put(out, "<div class=\"sec\">Configuration</div>\n");
     menu_entry(out, "Profiles", "profiles", snap->is_panel && snap->profile_exists_any ? "profilehlp.htm" : "empty.htm", NULL);
-    menu_settings(out, snap, "Network", 0, "settings.htm?P4 settings.htm?P8");
-    menu_settings(out, snap, "Radio", 1, NULL);
-    menu_settings(out, snap, "Serial ports", 2, NULL);
+    menu_settings(out, snap, "Radio", WEB_PAGE_RADIO);
+    menu_settings(out, snap, "Audio", WEB_PAGE_AUDIO);
+    menu_settings(out, snap, "Network", WEB_PAGE_NETWORK);
+    if (!snap->is_panel)
+        menu_settings(out, snap, "Dynamic DNS", WEB_PAGE_DDNS);
+    menu_settings(out, snap, "Wi-Fi", WEB_PAGE_WIFI);
+    menu_settings(out, snap, "Serial ports", WEB_PAGE_SERIAL);
     if (settings_get_number(&snap->settings, SETTING_MODE) == MODES_D_CTRL)
         menu_entry(out, "CAT controller", "twin-cat.htm", "empty.htm", NULL);
-    menu_settings(out, snap, "Keyer", 5, NULL);
-    menu_settings(out, snap, "Physical I/O", 6, NULL);
-    menu_settings(out, snap, "Advanced", 3, NULL);
+    menu_settings(out, snap, "Keyer", WEB_PAGE_KEYER);
+    menu_settings(out, snap, "Physical I/O", WEB_PAGE_IO);
     html_sink_put(out, "<div class=\"sec\">Diagnostics</div>\n");
-    menu_settings(out, snap, "Network tools", 7, NULL);
     menu_entry(out, "Wi-Fi scan", "wifiscan.htm", "empty.htm", NULL);
     html_sink_put(out, "<div class=\"sec\">Maintenance</div>\n");
-    menu_entry(out, "Backup &amp; restore", "importBin", "empty.htm", NULL);
-    menu_entry(out, "Firmware", "update.htm", "empty.htm", "boot.htm");
-    menu_entry(out, "Device role", "device-role.htm", "empty.htm", NULL);
+    menu_entry(out, "Backup &amp; firmware", "importBin", "empty.htm", "update.htm boot.htm");
+    menu_settings(out, snap, "Web logins", WEB_PAGE_LOGINS);
     menu_entry(out, "Restart device", "restart.htm", "empty.htm", NULL);
     const char *build = snap->info.openrrc_build;
     html_sink_put(out, "</nav><div class=\"foot\">OpenRRC");
@@ -406,10 +402,10 @@ static const char ACTION_JS[] =
     "const act = (path, action, body) => fetch(path, {method: 'POST', mode: 'same-origin',\n"
     "  headers: {'X-OpenRRC-Action': action, 'Content-Type': 'application/x-www-form-urlencoded'}, body});\n";
 
-void web_page_device_role(struct html_sink *out, const struct web_snapshot *snap)
+/* The role form and its script, shown on the Radio settings page. */
+static void put_device_role(struct html_sink *out, const struct web_snapshot *snap)
 {
-    frame_open(out, &FRESH);
-    html_sink_printf(out, "<h3>Device role</h3><p>Current role: <b>%s</b></p>\n", snap->is_panel ? "Control" : "Radio");
+    html_sink_printf(out, "<h2>Device role</h2><p>Current role: <b>%s</b></p>\n", snap->is_panel ? "Control" : "Radio");
     if (!snap->device_role_writable) {
         html_sink_put(out, "<p>Changing the role requires a primary web administrator account and writable settings.</p>\n");
     } else {
@@ -440,7 +436,6 @@ void web_page_device_role(struct html_sink *out, const struct web_snapshot *snap
                            "};\n"
                            "</script>\n");
     }
-    frame_close(out, &FRESH);
 }
 
 /* OpenRRC option page of program mode 20 (not in v2.95): one checkbox per bit of enum modes_d_ts590_pass, bit i is 1 << i. The value
@@ -577,7 +572,7 @@ void web_page_help_settings(struct html_sink *out, const struct web_snapshot *sn
     html_sink_put(out, "<h2>Settings help</h2>");
     if (query != NULL && query[0] == 'P') {
         switch (query[1]) {
-        case '1':
+        case '2':
             if (!snap->mini_variant) {
                 html_sink_put(out, "<table>\n<tr><td><b>Baud rate</b></td><td><b>Radio</b></td></tr>\n");
                 html_sink_row(out, "9600", "IC-R2500");
@@ -607,7 +602,7 @@ void web_page_help_settings(struct html_sink *out, const struct web_snapshot *sn
                                    "<li>Press Apply changes to keep the ON/OFF state after a restart.</li></ul>");
             }
             break;
-        case '7':
+        case '0':
             if (!snap->is_panel) {
                 html_sink_put(out, "<p>If the ping watchdog restarts the unit on failure, set the startup delay to more than "
                                    "300 seconds.</p>");
@@ -660,11 +655,22 @@ static void upload_form(struct html_sink *out, const char *action, const char *f
                      action, field, button, cls[0] != '\0' ? " class=\"" : "", cls, cls[0] != '\0' ? "\"" : "");
 }
 
-/* Deviation: one Firmware page (application and bootloader) instead of two upload pages; /update.htm and /boot.htm show it. */
-void web_page_firmware(struct html_sink *out)
+/* Deviation: one Backup & firmware page (settings export and import, application and bootloader upgrade) instead of separate
+ * pages; /importBin, /update.htm and /boot.htm all show it. */
+void web_page_maintenance(struct html_sink *out)
 {
     frame_open(out, &PLAIN);
-    html_sink_put(out, "<main class=\"overview\"><h1>Firmware</h1>"
+    html_sink_put(out, "<main class=\"overview\"><h1>Backup &amp; firmware</h1>"
+                       "<h2 class=\"lbl\">Backup &amp; restore</h2>"
+                       "<p class=\"desc\">Export and import cover the current profile only.</p>\n"
+                       "<div class=\"panels\"><section><h2>Export</h2>"
+                       "<p class=\"sub\">The settings file can be imported again. The HTML report is for reading.</p>"
+                       "<p><a class=\"btn\" href=\"exportBin\">Download settings file</a> "
+                       "<a class=\"btn b2\" href=\"exportHTML\">Download HTML report</a></p></section>"
+                       "<section><h2>Import</h2><p class=\"sub\">Load a settings file. The unit restarts after the import.</p>");
+    upload_form(out, "/importSettings", "SETTINGS", "Import", "");
+    html_sink_put(out, "</section></div>\n"
+                       "<h2 class=\"lbl\">Firmware</h2>"
                        "<p class=\"desc\">Upgrade from a firmware file. The unit restarts after the upgrade.</p>\n"
                        "<div class=\"panels\"><section><h2>Application</h2>"
                        "<p class=\"sub\">OpenRRC or stock RRC firmware image.</p>");
@@ -677,19 +683,15 @@ void web_page_firmware(struct html_sink *out)
     frame_close(out, &PLAIN);
 }
 
-/* Deviation: export and import on one page (/importBin), instead of three menu entries. */
-void web_page_backup(struct html_sink *out)
+/* Restart device asks first: /restart.htm shows this page, and only /restart.htm?now restarts the unit. */
+void web_page_restart_prompt(struct html_sink *out)
 {
     frame_open(out, &PLAIN);
-    html_sink_put(out, "<main class=\"overview\"><h1>Backup &amp; restore</h1>"
-                       "<p class=\"desc\">Export and import cover the current profile only.</p>\n"
-                       "<div class=\"panels\"><section><h2>Export</h2>"
-                       "<p class=\"sub\">The settings file can be imported again. The HTML report is for reading.</p>"
-                       "<p><a class=\"btn\" href=\"exportBin\">Download settings file</a> "
-                       "<a class=\"btn b2\" href=\"exportHTML\">Download HTML report</a></p></section>"
-                       "<section><h2>Import</h2><p class=\"sub\">Load a settings file. The unit restarts after the import.</p>");
-    upload_form(out, "/importSettings", "SETTINGS", "Import", "");
-    html_sink_put(out, "</section></div></main>\n");
+    html_sink_put(out, "<main class=\"overview\"><h1>Restart device</h1>"
+                       "<p class=\"desc\">Restart the unit? Calls and web sessions end, and the unit is unreachable for a "
+                       "few seconds. Settings that are not applied are lost.</p>\n"
+                       "<p><a class=\"btn b3\" href=\"restart.htm?now\">Restart now</a> "
+                       "<a class=\"btn b2\" href=\"info.htm\">Cancel</a></p></main>\n");
     frame_close(out, &PLAIN);
 }
 
@@ -840,21 +842,6 @@ static void put_control(struct html_sink *out, const struct web_snapshot *snap, 
     }
 }
 
-/* Tabs of the Network page. nav() (utils.js) routes a click through the menu frame, so the help frame and the menu mark follow;
- * without the frame set the plain link works. */
-static void network_tabs(struct html_sink *out, const struct web_snapshot *snap, unsigned page)
-{
-    static const struct { unsigned page; const char *caption; } TABS[] = {{0, "IP"}, {4, "Dynamic DNS"}, {8, "Wi-Fi"}};
-    html_sink_put(out, "<nav class=\"tabs\">");
-    for (size_t i = 0; i < sizeof TABS / sizeof TABS[0]; ++i) {
-        char help[24];
-        html_sink_printf(out, "<a href=\"settings.htm?P%u\" onclick=\"return nav(this,'%s')\"%s>%s</a>", TABS[i].page,
-                         settings_help(snap, TABS[i].page, help, sizeof help), TABS[i].page == page ? " class=\"on\"" : "",
-                         TABS[i].caption);
-    }
-    html_sink_put(out, "</nav>\n");
-}
-
 /* OpenRRC addition: the DDNS update server and IP check server on the Dynamic DNS page (v2.95: serial console only). */
 static unsigned ddns_name_rows(struct html_sink *out, const struct web_snapshot *snap)
 {
@@ -886,10 +873,8 @@ static unsigned ddns_name_rows(struct html_sink *out, const struct web_snapshot 
     return (unsigned)(sizeof ROWS / sizeof ROWS[0]);
 }
 
-/* OpenRRC option (not in v2.95) on the Advanced page: a form of its own, because the settings form above writes the v2.95 settings
+/* OpenRRC option (not in v2.95) on the Audio page: a form of its own, because the settings form above writes the v2.95 settings
  * image. It applies at once and goes to the OpenRRC options record. */
-enum { WEB_PAGE_ADVANCED = 3 };
-
 static void put_audio_stream(struct html_sink *out, const struct web_snapshot *snap)
 {
     html_sink_put(out, "<h2>Audio stream</h2>\n<form id=\"as\"><label for=\"as-v\">Audio stream</label> "
@@ -914,40 +899,41 @@ static void put_audio_stream(struct html_sink *out, const struct web_snapshot *s
                        "};\n</script>\n");
 }
 
-bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, const struct web_text *text,
-                       const char *query)
+/* True if the field is on the page for this unit: the unit's audience and hardware, and the login rule for the web accounts. */
+static bool field_shown(const struct web_snapshot *snap, enum settings_id id)
 {
-    if (query == NULL || strlen(query) < 2 || !isdigit((unsigned char)query[1])) {
-        return false;
-    }
-    unsigned page = (unsigned)fw_atoi(query + 1) & 0xffu;
-    const struct frame f_ip = {NO_CACHE, false, false, NULL};
-    const struct frame *f_ptr = page == 0 ? &f_ip : &FRESH;
+    return settings_visible(id, snap->is_panel, snap->hw_rev) &&
+           (!is_account_field(id) || web_form_account_field_writable(&snap->settings, id, snap->auth));
+}
 
-    frame_open(out, f_ptr);
-    if (page == 0) {
-        html_sink_printf(out, "<body onload=\"ipfnc(1,%u);\">\r\n",
-                         (unsigned)settings_get_number(&snap->settings, SETTING_DHCP));
+static size_t section_rows(const struct web_snapshot *snap, const struct web_section *sec)
+{
+    size_t n = 0;
+    for (size_t k = 0; k < sec->count; ++k) {
+        n += field_shown(snap, sec->ids[k]) ? 1u : 0u;
     }
-    html_sink_put(out, "<H3>");
-    html_sink_put_escaped(out, page < WEB_SETTINGS_PAGES ? PAGE_TITLES[page] : "Settings");
-    html_sink_put(out, "</H3>\n");
-    if (page == 0 || page == 4 || page == 8) {
-        network_tabs(out, snap, page);
-    }
-    html_sink_put(out, "<form id=\"setfrm\" method=\"POST\" action=\"/settings\"><table border=\"0\">");
+    return n + (sec->ddns_servers && !snap->is_panel ? 3u : 0u);
+}
 
+/* One section: a heading and a table of rows, all in the page's one form. Returns the rows written. */
+static unsigned put_section(struct html_sink *out, const struct web_snapshot *snap, const struct web_text *text,
+                            const struct web_section *sec)
+{
+    if (section_rows(snap, sec) == 0) {
+        return 0;
+    }
+    html_sink_put(out, "<h2>");
+    html_sink_put_escaped(out, sec->title);
+    html_sink_put(out, "</h2>");
+    html_sink_put(out, "<table border=\"0\">");
     unsigned rows = 0;
-    for (int i = 0; i < (int)SETTING_COUNT; ++i) {
-        enum settings_id id = (enum settings_id)i;
+    for (size_t k = 0; k < sec->count; ++k) {
+        const enum settings_id id = sec->ids[k];
+        if (!field_shown(snap, id)) {
+            continue;
+        }
         const struct settings_field *f = settings_field(id);
-        if (f->page != page || !settings_visible(id, snap->is_panel, snap->hw_rev)) {
-            continue;
-        }
-        if (is_account_field(id) && !web_form_account_field_writable(&snap->settings, id, snap->auth)) {
-            continue;
-        }
-        bool disabled = snap->mini_variant && f->variant_gated;
+        const bool disabled = snap->mini_variant && f->variant_gated;
         const char *label = text != NULL && text->label != NULL ? text->label(text->ctx, id) : NULL;
         html_sink_put(out, "<tr><td>");
         html_sink_put_escaped(out, label != NULL ? label : f->key);
@@ -956,10 +942,43 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
         html_sink_put(out, "</td></tr>");
         ++rows;
     }
-    if (page == 4 && !snap->is_panel) {
+    if (sec->ddns_servers && !snap->is_panel) {
         rows += ddns_name_rows(out, snap);
     }
     html_sink_put(out, "</table>");
+    return rows;
+}
+
+bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, const struct web_text *text,
+                       const char *query)
+{
+    if (query == NULL || strlen(query) < 2 || !isdigit((unsigned char)query[1])) {
+        return false;
+    }
+    unsigned page = (unsigned)fw_atoi(query + 1) & 0xffu;
+    const struct frame f_ip = {NO_CACHE, false, false, NULL};
+    const struct frame *f_ptr = page == WEB_PAGE_NETWORK ? &f_ip : &FRESH;
+
+    frame_open(out, f_ptr);
+    if (page == WEB_PAGE_NETWORK) {
+        html_sink_printf(out, "<body onload=\"ipfnc(1,%u);\">\r\n",
+                         (unsigned)settings_get_number(&snap->settings, SETTING_DHCP));
+    }
+    html_sink_put(out, "<H3>");
+    html_sink_put_escaped(out, web_layout_page_title(page));
+    html_sink_put(out, "</H3>\n");
+    /* The audio stream option has a form of its own (it goes to the OpenRRC options record), so it comes before the settings form. */
+    if (page == WEB_PAGE_AUDIO && snap->audio_off != WEB_AUDIO_OFF_NONE)
+        put_audio_stream(out, snap);
+    html_sink_put(out, "<form id=\"setfrm\" method=\"POST\" action=\"/settings\">");
+
+    unsigned rows = 0;
+    for (size_t i = 0; i < web_layout_section_count(); ++i) {
+        const struct web_section *sec = web_layout_section(i);
+        if (sec->page == page) {
+            rows += put_section(out, snap, text, sec);
+        }
+    }
     html_sink_put(out, "<input name=\"refurlen\" type=\"hidden\" value=\"/settings.htm?");
     html_sink_put_escaped(out, query);
     html_sink_put(out, "\">\n");
@@ -972,16 +991,18 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
     if (rows > 0) {
         /* Deviation: v2.95 names this button "BXYZ1". Browsers send a named submit button as a field, and the
          * POST parser does not know it, so every save logged it as an unknown form field. Without a name it is not sent. */
-        html_sink_put(out, "<p><input type=\"submit\" value=\"Submit\"></p></form>\r\n");
+        /* One primary button at a time: with changes waiting for Apply changes, Submit is the secondary button. */
+        html_sink_printf(out, "<p><input type=\"submit\" value=\"Submit\"%s></p></form>\r\n",
+                         snap->settings_dirty ? " class=\"b2\"" : "");
     } else {
         html_sink_put(out, "</form>\r\n<p>This page has no settings for this unit.</p><br>");
     }
     if (snap->settings_dirty) {
         html_sink_put(out, "<form method=\"GET\" action=\"apply.htm\"><input type=\"submit\" value=\"Apply changes\"></form>");
     }
-    if (page == WEB_PAGE_ADVANCED && snap->audio_off != WEB_AUDIO_OFF_NONE)
-        put_audio_stream(out, snap);
-    if (page == 0) {
+    if (page == WEB_PAGE_RADIO)
+        put_device_role(out, snap);   /* its own form: the role is saved by a script POST and restarts the unit */
+    if (page == WEB_PAGE_NETWORK) {
         html_sink_put(out, "</body>\r\n");
     }
     frame_close(out, f_ptr);

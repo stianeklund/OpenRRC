@@ -39,7 +39,7 @@ enum web_route {
     WEB_ROUTE_DYNDNS, WEB_ROUTE_EXPORT_BIN, WEB_ROUTE_IMPORT_FORM, WEB_ROUTE_PROFILES,
     WEB_ROUTE_HELP_EXPORT, WEB_ROUTE_DEVICE_ROLE, WEB_ROUTE_HELP_PROFILE, WEB_ROUTE_TWIN_CAT,
     /* answers produced by POST handlers and actions */
-    WEB_ROUTE_MESSAGE, WEB_ROUTE_REDIRECT, WEB_ROUTE_APPLY_PROMPT
+    WEB_ROUTE_MESSAGE, WEB_ROUTE_REDIRECT, WEB_ROUTE_APPLY_PROMPT, WEB_ROUTE_RESTART_PROMPT
 };
 
 /* Platform services. Everything is optional unless marked; a missing provider shows as "not available". */

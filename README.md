@@ -59,13 +59,13 @@ uses minimal JavaScript. The previews below show the Status page with sample dat
   both units; stock v2.95 ignores mode 20 until changed back. Program mode 18 is unchanged from v2.95.
 - **Audio stream off option:** Disables active audio streaming while keeping RTP keep-alives (and PTT signaling when
   keyed) running and dropping received peer audio—useful for digital modes whose audio does not go through the RRC link.
-  Available in any program mode from the **Advanced** web page or console radio menu.
+  Available in any program mode from the **Audio** web page or console radio menu.
 - **Expanded Dynamic DNS setup:** Adds web UI fields for custom update and IP-check servers (previously
   serial-console-only), plus JavaScript presets for RemoteRig, No-IP, and Dynu (credentials and hostname must still be
   entered). Debug output never logs account names, passwords, or Authorization headers. Requests use User-Agent
   `OpenRRC - RRC-1258 - <version>`, and DNS status checks fall back to `example.com` when no SIP contact name is set.
   Note that DDNS updates use unencrypted HTTP, and provider compatibility has not been verified with real accounts.
-- **Web UI Device role setting:** Replaces the legacy `/setrrcdevice` GET URL with a **Device role** setting for
+- **Web UI Device role setting:** Replaces the legacy `/setrrcdevice` GET URL with a **Device role** setting (on the Radio page) for
   configured primary web admins (requires JavaScript and writable settings) to switch between Radio and Control across
   all profiles without resetting defaults. This preserves existing stock functionality; whether a Radio hardware box can
   operate as a Control box (or vice versa) has not been tested.

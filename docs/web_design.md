@@ -7,7 +7,7 @@ pages and `src/web/ui/main.css` follow. When you add a page or a control, use th
 ## Colour
 
 The web UI has its own colour layer under the identity. Burnt orange shows as itself in two places only: the logo segment and
-the 2 px marks for the active navigation entry and the active tab (`--mark`). Orange as a fill is for primary buttons only
+the 2 px mark for the active navigation entry (`--mark`). Orange as a fill is for primary buttons only
 (`--btn`). Orange text is for links only (`--link`).
 
 | Token | Use | Dark | Light |
@@ -20,7 +20,7 @@ the 2 px marks for the active navigation entry and the active tab (`--mark`). Or
 | `--ink` | Primary text | `#e8ebef` | `#272924` |
 | `--sub` | Labels, descriptions | `#a1a8b3` | `#5f625b` |
 | `--mut` | Section labels, build ID | `#8a93a0` | `#6d7069` |
-| `--mark` | Active navigation and tab marks, focus ring. Never text | `#bc552d` | `#bc552d` |
+| `--mark` | Active navigation mark, focus ring. Never text | `#bc552d` | `#bc552d` |
 | `--link` | Links, orange text | `#e58b4b` | `#a84617` |
 | `--btn` / `--on-btn` | Primary button fill and its label | `#b84e1b` / `#f7f8f8` | `#b84e1b` / `#f7f8f8` |
 | `--act` / `--act-ink` | Selected sidebar entry | `#352a22` / `#f0a66f` | `#f2e2d8` / `#93421f` |
@@ -41,10 +41,11 @@ There are three button kinds, as in the identity sheet. Each form or card has at
 |---|---|---|---|
 | Primary | Orange fill, off-white label | `<input type="submit">`, `<button>` (submits), `<a class="btn">` | The main action of a page or card: Submit, Apply changes, Save, Log in, Upgrade application, Import, Download settings file |
 | Secondary | Outline in `--bd`, text in `--ink` | add `class="b2"`, or `<button type="button">` | Other actions next to a primary one, and actions that do not change settings: Cancel, Connect / Disconnect, Download HTML report, Show (password) |
-| Destructive | Outline and text in `--bad` | add `class="b3"` | Actions that can make the unit unusable or lose data: Upgrade bootloader. Use it for any future restart or factory-reset button too (Restart device is a menu entry today, not a button) |
+| Destructive | Outline and text in `--bad` | add `class="b3"` | Actions that can make the unit unusable or lose data: Upgrade bootloader and Restart now (the confirmation page of the Restart device menu entry). Use it for any future factory-reset button too |
 
 - Size: 32 px high, 14 px side padding, 6 px radius, 13 px system font, weight 500.
 - A disabled button is drawn at half opacity.
+- A settings page shows one primary button at a time: Submit is primary, and once changes wait for Apply changes (which saves and restarts), Submit becomes secondary (`b2`) and Apply changes is the primary one.
 - Never colour a button with `--warn`, `--ok` or `--bad` to show importance. "Apply changes" is a primary button. It is not a warning.
 - A link that is not an action ("View log", "Restart now" in text) is a plain link in `--link`, not a button.
 
