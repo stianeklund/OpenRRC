@@ -7,7 +7,10 @@
 
 enum {
     NO_BUFFER = 0xff,
-    SEQ_LATE_LIMIT = 0xfff0,    /* (seq - last - 1) above this = late */
+    SEQ_LATE_LIMIT = 0xfff0,    /* (seq - last - 1) above this = late: the last played and the 14 before it */
+    /* Smooth playout: longest run of filled gaps. When the frame after the run plays, the first gap lies `run` behind it, so
+     * a run of 15 would put a late packet for it just outside the late check (it was then queued and played out of turn). */
+    GAP_FILL_MAX = 0xffffu - SEQ_LATE_LIMIT - 1u,
     SEQ_REORDER_FROM = 0xfff0,  /* (seq - queued) at or above this = seq precedes the entry */
     SILENCE_ALAW = 0x55,
     SILENCE_PCM = 0x00,
@@ -16,6 +19,9 @@ enum {
     CLASS_MASK_4BIT = 0x1800,   /* 112,113 */
     CLASS_RANGE = 13            /* pt - 101 outside 0..12 is the 8 bit class */
 };
+
+_Static_assert(GAP_FILL_MAX == 14, "a filled gap stays inside the late check until the frame after it has played");
+_Static_assert(GAP_FILL_MAX < 16, "ctl_gap_mask has a bit for every filled gap the late check still covers");
 
 enum sample_class { CLASS_8BIT, CLASS_12BIT, CLASS_16BIT, CLASS_4BIT };
 
@@ -127,28 +133,35 @@ uint8_t rtp_ptt_hold_packets(const struct rtp *r)
 }
 
 /* A smaller buffer takes effect on the target at once: playout must not wait for a level the queue cannot hold. */
-static void adapt_follow_config(struct rtp *r)
+static void adapt_follow_config_locked(struct rtp *r)
 {
-    if (!r->adapt)
-        return;
-    audio_lock(r, true);
-    adapt_clamp_locked(r);
-    audio_lock(r, false);
+    if (r->adapt)
+        adapt_clamp_locked(r);
 }
 
+/* Deviation: a buffer at or below the start level pulls the start level down (to depth - 1, or 1 for a buffer of one).
+ * Otherwise playout waits for a level the queue never reaches and the call stays silent: a buffer size setting at or
+ * below the delay setting, or an SDP a=jittersize below the delay without an a=jitterdelay, left the old start in place. */
 uint8_t rtp_set_jitter_depth(struct rtp *r, uint8_t depth)
 {
-    if (depth >= 1 && depth <= RTP_JITTER_DEPTH_MAX)
+    audio_lock(r, true);
+    if (depth >= 1 && depth <= RTP_JITTER_DEPTH_MAX) {
         r->jitter_depth = depth;
-    adapt_follow_config(r);
+        if (r->jitter_start >= depth)
+            r->jitter_start = depth > 1 ? (uint8_t)(depth - 1u) : 1u;
+    }
+    adapt_follow_config_locked(r);
+    audio_lock(r, false);
     return r->jitter_depth;
 }
 
 uint8_t rtp_set_jitter_start(struct rtp *r, uint8_t start)
 {
+    audio_lock(r, true);
     if (start >= 1 && start < r->jitter_depth && start <= RTP_JITTER_DEPTH_MAX - 1)
         r->jitter_start = start;
-    adapt_follow_config(r);
+    adapt_follow_config_locked(r);
+    audio_lock(r, false);
     return r->jitter_start;
 }
 
@@ -215,6 +228,7 @@ bool rtp_enable(struct rtp *r, const uint8_t dest_ip[4], uint16_t remote_port,
     r->local_port = local_port;
     r->tx_ts = 0;
     r->rx_ssrc_changed = true;
+    r->rx_audio_skipped = false;
 
     if (!r->hal.udp_open(r->hal.ctx, local_port, r->tos)) {
         log_text(r, "rtp: cannot open the UDP socket\n");
@@ -228,6 +242,7 @@ bool rtp_enable(struct rtp *r, const uint8_t dest_ip[4], uint16_t remote_port,
     r->smooth = r->smooth_next || r->conceal || r->adapt;
     adapt_reset_locked(r);
     release_slots(r);
+    ++r->epoch;
     r->queue_len = 0;
     r->pop_pending = false;
     r->prebuffering = true;
@@ -256,6 +271,7 @@ void rtp_disable(struct rtp *r)
     audio_lock(r, true);
     r->open = false;
     release_slots(r);
+    ++r->epoch;
     r->queue_len = 0;
     r->pop_pending = false;
     r->tx_cur = NO_BUFFER;
@@ -290,6 +306,15 @@ static struct rtp_pkt *pool_take(struct rtp *r)
 }
 
 enum insert_result { INSERT_QUEUED, INSERT_LATE, INSERT_DUPLICATE, INSERT_NO_BUFFER };
+
+/* Packets waiting to be played: the jitter depth limits these. With smooth playout the frame playing stays queued until the
+ * next packet boundary; counting it would leave one packet less room than configured (none at all at depth 4, start 3, so
+ * a sender whose clock runs slightly fast overflows) and would keep adaptive delay from ever seeing a surplus at its
+ * highest target. Without smooth playout the main loop pops the frame right away, as in v2.95. */
+static unsigned queue_waiting(const struct rtp *r)
+{
+    return (unsigned)r->queue_len - (r->smooth && r->pop_pending ? 1u : 0u);
+}
 
 /* A smooth-playout queue contains one SSRC, except for the head if it is still waiting to be popped. Keep that head
  * and slot[0] alive: either can be the packet the mixer is reading. */
@@ -330,7 +355,7 @@ static enum insert_result queue_insert_locked(struct rtp *r, const uint8_t *data
     }
     const unsigned old_len = r->queue_len;
     *reordered = false;
-    if (old_len >= r->jitter_depth)
+    if (queue_waiting(r) >= r->jitter_depth)
         return INSERT_NO_BUFFER;
     if (check_late && r->last_seq_valid) {
         if ((uint16_t)(seq - r->last_seq - 1u) > SEQ_LATE_LIMIT) {
@@ -367,8 +392,8 @@ static enum insert_result queue_insert_locked(struct rtp *r, const uint8_t *data
     r->slot[pos] = pkt;
     ++r->queue_len;
     *reordered = (pos <= old_len);
-    if (r->queue_len > r->stats.queue_max)
-        r->stats.queue_max = r->queue_len;
+    if (queue_waiting(r) > r->stats.queue_max)
+        r->stats.queue_max = (uint8_t)queue_waiting(r);
     return INSERT_QUEUED;
 }
 
@@ -506,7 +531,7 @@ static void stats_track_rx(struct rtp *r, uint16_t seq, uint32_t ts, uint16_t fr
 
 /* Adaptive delay, main loop with the audio interrupt blocked. A late packet or an underrun raises the target at once. After a
  * late packet the new packet's worth of delay comes from playing one packet twice (or from cancelling a pending drop). After an
- * underrun playout has just restarted with a full queue (the packets held up arrive together): no repeat. */
+ * underrun playout has already restarted at the new target (rtp_playout_next waits for it): no repeat. */
 static void adapt_raise_locked(struct rtp *r, bool lengthen)
 {
     r->ctl_disturbed = true;
@@ -548,7 +573,7 @@ static void adapt_window_locked(struct rtp *r, uint8_t level, bool rebuffered, b
     if (r->ctl_high_run >= RTP_ADAPT_RUN) {
         r->adjust = -1;
         r->ctl_high_run = 0;
-    } else if (r->ctl_low_run >= RTP_ADAPT_RUN && r->queue_len < r->jitter_depth) {
+    } else if (r->ctl_low_run >= RTP_ADAPT_RUN && queue_waiting(r) < r->jitter_depth) {
         r->adjust = 1;
         r->ctl_low_run = 0;
     } else if (r->ctl_calm_run >= RTP_ADAPT_CALM_RUN && t > r->ctl_floor && level + 2u >= t) {
@@ -559,10 +584,13 @@ static void adapt_window_locked(struct rtp *r, uint8_t level, bool rebuffered, b
     }
 }
 
+/* One delay spike usually makes several packets late (they arrive together after their gaps were played), so late packets
+ * raise the target once per window: one raise per late packet overshot by the number of packets held up, and the level
+ * then took repeats and drops to settle. An underrun always raises it. */
 static void adapt_control(struct rtp *r, uint32_t now)
 {
     audio_lock(r, true);
-    if (r->ctl_underrun || r->ctl_late)
+    if (r->ctl_underrun || (r->ctl_late && !r->ctl_disturbed))
         adapt_raise_locked(r, !r->ctl_underrun);
     r->ctl_underrun = false;
     r->ctl_late = false;
@@ -585,6 +613,18 @@ static void adapt_control(struct rtp *r, uint32_t now)
         r->ctl_disturbed = false;
         adapt_window_locked(r, level, rebuffered, disturbed);
     }
+    audio_lock(r, false);
+}
+
+/* The audio stream option was switched back on during the call. The peer's stream went on while its packets were dropped:
+ * what follows is a new burst for the statistics (not packets lost and an arrival gap), and a queue that ran empty meanwhile
+ * was not an underrun for adaptive delay. */
+static void resume_after_audio_off(struct rtp *r)
+{
+    r->rx_audio_skipped = false;
+    r->rx_track_valid = false;
+    audio_lock(r, true);
+    r->ctl_drained = false;
     audio_lock(r, false);
 }
 
@@ -632,16 +672,20 @@ bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
         r->rx_ssrc = ssrc;
     }
 
-    if (r->env->audio_off)
+    if (r->env->audio_off) {
+        r->rx_audio_skipped = true;
         return false;   /* OpenRRC option: the peer's audio is not played */
+    }
+    if (r->rx_audio_skipped)
+        resume_after_audio_off(r);
 
     const uint16_t seq = load_be16(&data[2]);
     const uint32_t ts = load_be32(&data[4]);
     const uint16_t frames = frame_samples(data);
     const uint8_t rate_khz = payload_rate_khz(pt);
     const unsigned cap = r->smooth && frames != 0 ? (unsigned)rate_khz * RTP_GAP_FILL_MS / frames : 0;
-    /* Keep filled gaps inside the late window, even for unusually short packets. */
-    const uint8_t gap_limit = (uint8_t)(cap < RTP_JITTER_DEPTH_MAX ? cap : RTP_JITTER_DEPTH_MAX - 1u);
+    /* Keep filled gaps inside the late window, even for short packets (24 kHz stereo L16 packets last 3.3 ms). */
+    const uint8_t gap_limit = (uint8_t)(cap < GAP_FILL_MAX ? cap : GAP_FILL_MAX);
     ++r->stats.rx_packets;
 
     if (!r->smooth && r->queue_len >= r->jitter_depth) {
@@ -738,16 +782,21 @@ static bool adapt_adjust(struct rtp *r, struct rtp_pkt **head, struct rtp_frame 
     return false;
 }
 
-/* Adaptive delay: playout starts again. After running empty on the same continuous stream, that was an underrun. */
-static void note_restart(struct rtp *r, const struct rtp_pkt *head)
+/* Adaptive delay: playout is about to start again. After running empty on the same continuous stream, that is an underrun. */
+static bool restart_after_underrun(const struct rtp *r, const struct rtp_pkt *head)
+{
+    if (!r->ctl_drained || r->slot[0] == NULL)
+        return false;
+    const uint8_t *last = r->slot[0]->data;
+    const uint16_t step = (uint16_t)(load_be16(&head->data[2]) - load_be16(&last[2]));
+    return step != 0 && step < 0x8000u && continuous_pair(last, head->data, step);
+}
+
+static void note_restart(struct rtp *r, bool underrun)
 {
     r->ctl_rebuffered = true;
-    if (r->ctl_drained && r->slot[0] != NULL) {
-        const uint8_t *last = r->slot[0]->data;
-        const uint16_t step = (uint16_t)(load_be16(&head->data[2]) - load_be16(&last[2]));
-        if (step != 0 && step < 0x8000u && continuous_pair(last, head->data, step))
-            r->ctl_underrun = true;
-    }
+    if (underrun)
+        r->ctl_underrun = true;
     r->ctl_drained = false;
     r->ctl_gap_mask = 0;
     r->adjust = 0;
@@ -775,18 +824,27 @@ enum rtp_play rtp_playout_next(struct rtp *r, struct rtp_frame *out)
         const uint16_t seq = load_be16(&head->data[2]);
         const uint16_t step = (uint16_t)(seq - load_be16(&last[2]));
         if (step == 0 || step - 1u > head->gap_limit || !continuous_pair(last, head->data, step)) {
-            /* New burst or a gap beyond the cap: start again at the configured delay. */
+            /* New burst or a gap beyond the cap: start again at the configured delay. If the queue already holds that
+             * much, playout goes straight on without a pause: crossfade from the last output instead of stepping. */
             r->prebuffering = true;
+            out->splice = true;
         } else if (seq != (uint16_t)(r->last_seq + 1u)) {
-            /* Short gap in a continuous burst: keep the head in place and spend one packet's time on silence. */
-            r->last_seq = (uint16_t)(r->last_seq + 1u);
-            r->ctl_gap_mask = (uint16_t)(((unsigned)r->ctl_gap_mask << 1) | 1u);
-            ++r->stats.rx_gap_filled;
-            if (r->conceal)
-                ++r->stats.rx_concealed;
-            if (r->adapt)
-                note_level(r);
-            return RTP_PLAY_GAP;
+            /* At a full queue, spending a packet time without consuming the head makes the next arrival overflow,
+             * creating another hole to fill. Play the head now and crossfade across the skipped audio. Nothing is
+             * playing at this point, so every queued packet counts as waiting. */
+            if (r->queue_len >= r->jitter_depth) {
+                out->splice = true;
+                r->ctl_gap_mask = 0;
+            } else {
+                r->last_seq = (uint16_t)(r->last_seq + 1u);
+                r->ctl_gap_mask = (uint16_t)(((unsigned)r->ctl_gap_mask << 1) | 1u);
+                ++r->stats.rx_gap_filled;
+                if (r->conceal)
+                    ++r->stats.rx_concealed;
+                if (r->adapt)
+                    note_level(r);
+                return RTP_PLAY_GAP;
+            }
         } else if (r->adapt && r->adjust != 0 && adapt_adjust(r, &head, out)) {
             note_level(r);
             return RTP_PLAY_FRAME;
@@ -795,8 +853,16 @@ enum rtp_play rtp_playout_next(struct rtp *r, struct rtp_frame *out)
     const uint8_t start = r->adapt ? r->target : r->jitter_start;
     if (r->prebuffering && r->slot[start] == NULL)
         return RTP_PLAY_NONE;
-    if (r->prebuffering && r->adapt)
-        note_restart(r, head);
+    if (r->prebuffering && r->adapt) {
+        /* An underrun raises the target by one (adapt_control, at the next packet) without a repeat, which assumes the
+         * delayed packets arrived together and refilled the queue. When the sender's clock is slow they do not: playout
+         * would restart a packet short of the new target, and the next underrun would follow. Restart at the new
+         * target instead; after a stall the queue usually holds it already. */
+        const bool underrun = restart_after_underrun(r, head);
+        if (underrun && start < adapt_ceiling(r) && r->slot[start + 1u] == NULL)
+            return RTP_PLAY_NONE;
+        note_restart(r, underrun);
+    }
     if (r->pop_pending)
         ++r->stats.rx_main_stall;
     if (r->queue_len < r->play_min)
@@ -897,6 +963,10 @@ static void send_frame(struct rtp *r, uint8_t *pkt)
             memset(&pkt[RTP_DATA_OFFSET], SILENCE_PCM, data_len);
         else if (cls == CLASS_8BIT)
             memset(&pkt[RTP_DATA_OFFSET], SILENCE_ALAW, data_len);
+        else if (e->audio_off)
+            /* The audio-only mode sends 12 bit and ADPCM frames as produced (v2.95); the OpenRRC option must not send
+             * any audio. Zero bytes are silence in both: 12 bit samples of 0, and ADPCM state 0 with codes of 0. */
+            memset(&pkt[RTP_DATA_OFFSET], 0, data_len);
     }
 
     store_be32(&pkt[4], r->tx_ts);

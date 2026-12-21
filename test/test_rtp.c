@@ -142,7 +142,8 @@ static void defaults_and_setters(void)
     CHECK_EQ_INT(16, rtp_set_jitter_depth(&rtp, 16));
     CHECK_EQ_INT(1, rtp_set_jitter_depth(&rtp, 1));
     CHECK_EQ_INT(1, rtp.jitter_depth);
-    CHECK_EQ_INT(3, rtp_set_jitter_start(&rtp, 1));  /* start must be < depth: rejected */
+    CHECK_EQ_INT(1, rtp.jitter_start);               /* pulled down from 3: a start of 3 never fills a buffer of 1 */
+    CHECK_EQ_INT(1, rtp_set_jitter_start(&rtp, 1));  /* start must be < depth: rejected, 1 stays */
     rtp_set_jitter_depth(&rtp, 8);
     CHECK_EQ_INT(7, rtp_set_jitter_start(&rtp, 7));
     CHECK_EQ_INT(7, rtp_set_jitter_start(&rtp, 8));
@@ -674,6 +675,28 @@ static void audio_off_rx_dropped(void)
     CHECK_EQ_INT(1, rtp.queue_len);
 }
 
+/* With the audio stream off no coding carries audio: 12 bit and ADPCM frames are zeroed too, which is silence for both (the
+ * audio-only program mode still sends them as produced, as v2.95 does: tx_audio_only_mode_blanks_audio). */
+static void audio_off_blanks_every_coding(void)
+{
+    static const uint8_t pts[] = {100, 101, 102, 104, 112, 113};
+    for (unsigned k = 0; k < sizeof pts; ++k) {
+        for (uint8_t flags = 0; flags <= RTP_FLAG_STEREO; flags = (uint8_t)(flags + RTP_FLAG_STEREO)) {
+            setup();
+            env.audio_off = true;
+            enable();
+            send_audio(pts[k], flags, 8, 1);
+            CHECK_EQ_INT(1, fk.sends);
+            CHECK(fk.sent_len > RTP_DATA_OFFSET);
+            const uint8_t silence = pts[k] == 100 ? 0x55 : 0;
+            unsigned wrong = 0;
+            for (size_t i = RTP_DATA_OFFSET; i < fk.sent_len; ++i)
+                wrong += fk.sent[i] != silence ? 1u : 0u;
+            CHECK_EQ_INT(0, wrong);
+        }
+    }
+}
+
 static void tx_inhibit_and_closed(void)
 {
     setup();
@@ -1184,6 +1207,36 @@ static struct rtp_stats stats(void)
     return st;
 }
 
+/* The audio stream switched off and back on during a call: the packets dropped meanwhile are not counted lost and make no
+ * long arrival gap, and the queue that ran empty is no underrun (adaptive delay keeps its target and floor). */
+static void audio_off_during_call_resumes_as_new_burst(void)
+{
+    setup();
+    rtp_set_jitter_depth(&rtp, 8);  /* leave room for an incorrect underrun raise */
+    rtp_set_adaptive_delay(&rtp, true);
+    enable();
+    uint16_t s = 1;
+    for (; s <= 3; ++s)
+        CHECK(rx_at(s * 20u, s, s * 160u));
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ_INT(i + 1, play_seq());
+    env.audio_off = true;
+    for (; s <= 60; ++s) {
+        CHECK(!rx_at(s * 20u, s, s * 160u));
+        CHECK_EQ_INT(-1, play_seq());
+    }
+    env.audio_off = false;
+    for (; s <= 63; ++s)
+        CHECK(rx_at(s * 20u, s, s * 160u));
+    CHECK_EQ_INT(61, play_seq());
+    CHECK(rx_at(64u * 20u, 64, 64u * 160u));   /* adapt_control sees what the restart reported */
+    CHECK_EQ_INT(0, stats().rx_lost);
+    CHECK_EQ_INT(0, stats().rx_long_gap);
+    CHECK_EQ_INT(0, stats().rx_underrun);
+    CHECK_EQ_INT(RTP_JITTER_START_DEFAULT, rtp.target);
+    CHECK_EQ_INT(RTP_JITTER_START_DEFAULT, rtp.ctl_floor);
+}
+
 static void stats_network_stall_is_loss_and_delay_not_resync(void)
 {
     setup();
@@ -1499,6 +1552,169 @@ static void smooth_gap_wrap_and_late_reorder(void)
     CHECK_EQ_INT(1, stats().rx_late);
 }
 
+static uint16_t frame_seq(const struct rtp_frame *f) { return (uint16_t)((f->data[2] << 8) | f->data[3]); }
+
+/* Short packets (8 kHz, 32 frames = 4 ms, so 60 ms of gaps would be 15): at most 14 gaps are filled, so a late packet for
+ * the first of them is still caught by the late check once the frame after the gaps plays. A hole of 15 restarts playout,
+ * which goes straight on (the queue holds the start level) with a crossfade. */
+static void smooth_gap_fill_stays_inside_the_late_check(void)
+{
+    struct rtp_frame f;
+
+    for (uint16_t hole = 14; hole <= 15; ++hole) {
+        setup();
+        rtp_set_smooth_playout(&rtp, true);
+        rtp_set_jitter_depth(&rtp, 16);
+        rtp_set_jitter_start(&rtp, 2);
+        enable();
+        uint16_t s = 1;
+        for (; s <= 2; ++s)
+            CHECK(rx_ex(100, s, s * 32u, 32, 1));
+        CHECK_EQ_INT(1, play_seq());
+        CHECK_EQ_INT(2, play_seq());
+        const uint16_t missing = s;
+        s = (uint16_t)(s + hole);
+        for (int i = 0; i < 4; ++i, ++s)
+            CHECK(rx_ex(100, s, (uint32_t)s * 32u, 32, 1));
+        unsigned gaps = 0;
+        enum rtp_play p;
+        while ((p = rtp_playout_next(&rtp, &f)) == RTP_PLAY_GAP)
+            ++gaps;
+        CHECK_EQ_INT(RTP_PLAY_FRAME, p);
+        CHECK_EQ_INT(missing + hole, frame_seq(&f));
+        CHECK_EQ_INT(hole == 14 ? 14 : 0, gaps);
+        CHECK_EQ_INT(hole == 15, f.splice);
+        if (hole == 14) {
+            CHECK(!rx_ex(100, missing, missing * 32u, 32, 1));
+            CHECK_EQ_INT(1, stats().rx_late);
+        } else {
+            CHECK_EQ_INT(0, stats().rx_gap_filled);
+        }
+    }
+}
+
+/* A new burst (here the timestamp jumps, as after RFC 3550 DTX) with the start level already queued: playout goes straight
+ * on without a pause, so the first frame of the burst is crossfaded instead of stepping from the last one. */
+static void smooth_new_burst_without_pause_is_spliced(void)
+{
+    struct rtp_frame f;
+
+    setup();
+    rtp_set_smooth_playout(&rtp, true);
+    rtp_set_jitter_depth(&rtp, 8);
+    rtp_set_jitter_start(&rtp, 2);
+    enable();
+    CHECK(rx_ex(100, 1, 160, 160, 1));
+    CHECK(rx_ex(100, 2, 320, 160, 1));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(1, frame_seq(&f));
+    CHECK(rx_ex(100, 3, 16000, 160, 1));
+    CHECK(rx_ex(100, 4, 16160, 160, 1));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(2, frame_seq(&f));
+    CHECK(!f.splice);
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(3, frame_seq(&f));
+    CHECK(f.splice);
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(4, frame_seq(&f));
+    CHECK(!f.splice);
+}
+
+static void smooth_overflow_setup(unsigned depth)
+{
+    setup();
+    rtp_set_jitter_depth(&rtp, (uint8_t)depth);
+    rtp_set_jitter_start(&rtp, depth == 4 ? 3 : 6);
+    rtp_set_concealment(&rtp, true);
+    rtp_set_adaptive_delay(&rtp, true);
+    enable();
+}
+
+/* An SDP a=jittersize below the configured delay (4 and 3 here) without an a=jitterdelay, or a buffer size setting at or
+ * below the delay setting: playout must still start, in every playout mode. */
+static void smaller_buffer_pulls_the_start_down(void)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {   /* v2.95 playout, smooth playout, adaptive delay */
+        setup();
+        rtp_set_smooth_playout(&rtp, mode >= 1);
+        rtp_set_adaptive_delay(&rtp, mode == 2);
+        CHECK_EQ_INT(2, rtp_set_jitter_depth(&rtp, 2));
+        CHECK_EQ_INT(1, rtp.jitter_start);
+        enable();
+        CHECK(rx(1));
+        CHECK_EQ_INT(1, play_seq());
+        CHECK_EQ_INT(1, rtp_ptt_hold_packets(&rtp));
+    }
+}
+
+/* Catch-up after a poll stall can drop the newest packet despite an unbroken input sequence. Filling that hole with
+ * noise must not cause another overflow on the very next arrival. Here the queue still has room for one arrival when the
+ * hole comes up (the frame playing does not count toward the depth), so the hole is filled. */
+static void smooth_overflow_does_not_feed_back(void)
+{
+    for (unsigned depth = 4; depth <= 10; depth += 6) {
+        smooth_overflow_setup(depth);
+        uint16_t seq = 1;
+        for (; seq <= depth; ++seq)
+            CHECK(rx_ex(109, seq, (uint32_t)seq * 160u, 160, 1));
+        CHECK(!rx_ex(109, seq, (uint32_t)seq * 160u, 160, 1));
+        ++seq;
+        CHECK_EQ_INT(1, play_seq());
+        CHECK_EQ_INT(2, play_seq());
+        unsigned gaps = 0;
+        for (unsigned i = 0; i < 50; ++i) {
+            ++fk.now_ms;
+            CHECK(rx_ex(109, seq, (uint32_t)seq * 160u, 160, 1));
+            ++seq;
+            struct rtp_frame f;
+            const enum rtp_play p = rtp_playout_next(&rtp, &f);
+            if (p == RTP_PLAY_GAP) {
+                ++gaps;
+                CHECK_EQ_INT(depth + 1u, rtp.last_seq);
+                continue;
+            }
+            CHECK_EQ_INT(RTP_PLAY_FRAME, p);
+            CHECK_EQ_INT(i + 3u, f.data[3]);   /* the gap took the place of the dropped packet */
+            CHECK(!f.splice);
+        }
+        CHECK_EQ_INT(1, gaps);
+        CHECK_EQ_INT(1, stats().rx_overflow);
+        CHECK_EQ_INT(1, stats().rx_gap_filled);
+        CHECK_EQ_INT(0, stats().rx_lost);
+    }
+}
+
+/* The same with the queue completely full (depth packets behind the one playing) when the hole comes up: a packet time of
+ * noise would overflow the next arrival, so the head is played at once with a crossfade. */
+static void smooth_overflow_at_full_queue_skips(void)
+{
+    for (unsigned depth = 4; depth <= 10; depth += 6) {
+        smooth_overflow_setup(depth);
+        uint16_t seq = 1;
+        for (; seq <= depth; ++seq)
+            CHECK(rx_ex(109, seq, (uint32_t)seq * 160u, 160, 1));
+        CHECK_EQ_INT(1, play_seq());
+        CHECK(rx_ex(109, seq, (uint32_t)seq * 160u, 160, 1));   /* depth waiting behind the frame playing */
+        ++seq;
+        CHECK(!rx_ex(109, seq, (uint32_t)seq * 160u, 160, 1));
+        ++seq;
+        for (unsigned i = 0; i < 50; ++i) {
+            struct rtp_frame f;
+            CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+            const unsigned expected = i + 2u + (i + 2u > depth + 1u ? 1u : 0u);
+            CHECK_EQ_INT(expected, f.data[3]);
+            CHECK_EQ_INT(expected == depth + 3u, f.splice);
+            ++fk.now_ms;
+            CHECK(rx_ex(109, seq, (uint32_t)seq * 160u, 160, 1));
+            ++seq;
+        }
+        CHECK_EQ_INT(1, stats().rx_overflow);
+        CHECK_EQ_INT(0, stats().rx_gap_filled);
+        CHECK_EQ_INT(depth, stats().queue_max);
+    }
+}
+
 static void smooth_large_gap_and_dtx_rebuffer(void)
 {
     struct rtp_frame f;
@@ -1688,6 +1904,90 @@ static void adapt_drift_fast_sender_drops(void)
     CHECK(stats().queue_max <= 6);
 }
 
+/* At the highest target (the buffer size minus one, the default 4 and 3 included) a fast sender is still met with planned
+ * drops, not overflows: the frame playing does not take a place in the buffer. */
+static void adapt_drift_fast_sender_drops_at_the_ceiling(void)
+{
+    static const uint8_t sizes[][2] = {{3, 4}, {9, 10}};
+    for (unsigned k = 0; k < 2; ++k) {
+        const struct link l = {6000, 19980, extra_none, sizes[k][0], sizes[k][1], 0, 0};
+        struct link_result res;
+
+        link_run(&l, &res);
+        CHECK(res.order_ok);
+        CHECK(res.drops >= 4 && res.drops <= 6);
+        CHECK_EQ_INT(res.drops, stats().rx_adapt_drop);
+        CHECK_EQ_INT(0, stats().rx_overflow);
+        CHECK_EQ_INT(0, res.repeats + res.gaps + res.silent_after_start);
+        CHECK_EQ_INT(sizes[k][1], stats().queue_max);
+    }
+}
+
+/* Smooth playout without adaptive delay at the default 4 and 3, sender 0.1 % fast: nothing corrects the drift, so the queue
+ * overflows now and then. Each overflow costs one packet, skipped with a crossfade, never a run of filled gaps. */
+static void smooth_drift_fast_sender_skips_single_packets(void)
+{
+    struct rtp_frame f;
+    unsigned next = 0, gaps = 0, splices = 0;
+    uint32_t next_play = 0;
+
+    setup();
+    rtp_set_smooth_playout(&rtp, true);
+    rtp_set_concealment(&rtp, true);
+    enable();
+    for (uint32_t t = 0; t < 121000u; ++t) {
+        while (next < 6000u && (uint64_t)next * 19980u / 1000u <= t) {
+            fk.now_ms = t;
+            (void)rx_ex(100, (uint16_t)(1000u + next), next * 160u, 160, 1);
+            ++next;
+        }
+        if (t < next_play)
+            continue;
+        const enum rtp_play p = rtp_playout_next(&rtp, &f);
+        next_play = t + (p == RTP_PLAY_NONE ? 1u : 20u);
+        if (p == RTP_PLAY_GAP)
+            ++gaps;
+        else if (p == RTP_PLAY_FRAME && f.splice)
+            ++splices;
+    }
+    CHECK_EQ_INT(0, gaps);
+    CHECK(stats().rx_overflow >= 3 && stats().rx_overflow <= 6);
+    CHECK_EQ_INT(stats().rx_overflow, splices);
+}
+
+/* 0.2 % slow with a start of 2: the first underrun cannot be avoided (the level has no room below its steady band), but
+ * playout restarts at the raised target, so the repeats keep up from there and no second underrun raises the floor again. */
+static void adapt_drift_slow_sender_one_underrun(void)
+{
+    const struct link l = {6000, 20040, extra_none, 2, 10, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK_EQ_INT(1, stats().rx_underrun);
+    CHECK_EQ_INT(3, res.target_max);
+    CHECK_EQ_INT(3, rtp.ctl_floor);
+    CHECK(res.repeats >= 6);
+    CHECK_EQ_INT(0, res.drops + res.gaps);
+}
+
+/* Packets 300..302 are held up together and arrive after their times were played as gaps: one delay spike, so the target
+ * goes up by one, not by three. */
+static uint32_t extra_three_together(unsigned i) { return i >= 300 && i < 303 ? 6150000u - i * 20000u : 0u; }
+
+static void adapt_late_burst_raises_once(void)
+{
+    const struct link l = {3000, 20000, extra_three_together, 5, 10, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK_EQ_INT(3, res.gaps);
+    CHECK_EQ_INT(3, stats().rx_late);
+    CHECK_EQ_INT(6, res.target_max);
+    CHECK(res.repeats <= 1);
+}
+
 /* 0.1 % slow: packets are played twice before the queue runs empty. */
 static void adapt_drift_slow_sender_repeats(void)
 {
@@ -1871,6 +2171,8 @@ int main(void)
     RUN(audio_off_tx_keepalive_only);
     RUN(audio_off_panel_ptt_keeps_flag);
     RUN(audio_off_rx_dropped);
+    RUN(audio_off_blanks_every_coding);
+    RUN(audio_off_during_call_resumes_as_new_burst);
     RUN(tx_inhibit_and_closed);
     RUN(tx_throttle_panel);
     RUN(tx_throttle_radio);
@@ -1898,11 +2200,20 @@ int main(void)
     RUN(late_check_waits_for_first_playout);
     RUN(smooth_interrupt_pops_without_the_main_loop);
     RUN(smooth_gap_wrap_and_late_reorder);
+    RUN(smaller_buffer_pulls_the_start_down);
+    RUN(smooth_gap_fill_stays_inside_the_late_check);
+    RUN(smooth_new_burst_without_pause_is_spliced);
+    RUN(smooth_overflow_does_not_feed_back);
+    RUN(smooth_overflow_at_full_queue_skips);
     RUN(smooth_large_gap_and_dtx_rebuffer);
     RUN(smooth_new_ssrc_keeps_the_in_flight_packet);
     RUN(adapt_steady_link_changes_nothing);
     RUN(adapt_short_stall_is_not_drift);
     RUN(adapt_drift_fast_sender_drops);
+    RUN(adapt_drift_fast_sender_drops_at_the_ceiling);
+    RUN(adapt_drift_slow_sender_one_underrun);
+    RUN(adapt_late_burst_raises_once);
+    RUN(smooth_drift_fast_sender_skips_single_packets);
     RUN(adapt_drift_slow_sender_repeats);
     RUN(adapt_ignores_stats_reset);
     RUN(adapt_late_packet_raises_then_calm_lowers);
