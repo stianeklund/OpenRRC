@@ -1251,6 +1251,7 @@ void console_actions_init(struct console_actions *c, struct app *app, struct aud
     c->app = app;
     c->audio = audio;
     c->io = *io;
+    c->wait_budget_ms = CONSOLE_ACTIONS_LOG_WAIT_BURST_MS;
     console_menu_init(&c->menu, &hal);
 }
 
@@ -1266,6 +1267,10 @@ void console_actions_set_attached(struct console_actions *c, bool attached)
 
 void console_actions_poll(struct console_actions *c)
 {
+    if (!c->running) {
+        c->running = true;   /* the scheduler runs: boot output is over, log lines are budgeted from here on */
+        c->budget_stamp_ms = *(const volatile uint32_t *)&c->app->uptime_ms;
+    }
     dns_poll(c);
     if (c->waiting)
         return;     /* a prompt below on the stack owns the input (see wait_key) */
@@ -1287,26 +1292,87 @@ static size_t wire_length(const char *text)
     return n;
 }
 
+/* The count of dropped lines, printed before the next line that gets out ("" when none were dropped). */
+static void drop_note(const struct console_actions *c, char *note, size_t cap)
+{
+    note[0] = '\0';
+    if (c->dropped != 0)
+        (void)fmt_snprintf(note, cap, "(%u log lines dropped, console busy)\n", (unsigned)c->dropped);
+}
+
+/* Bytes the line and the note take, each with the line break and the prompt that console_actions_log adds around it. */
+static size_t line_need(const char *text, const char *note)
+{
+    const size_t per_line = 4u + CONSOLE_ACTIONS_TRACE_PROMPT_ROOM;
+
+    return wire_length(text) + per_line + (note[0] != '\0' ? wire_length(note) + per_line : 0u);
+}
+
+static void count_drop(struct console_actions *c)
+{
+    if (c->dropped != UINT16_MAX)
+        ++c->dropped;
+}
+
+static void print_line(struct console_actions *c, const char *note, const char *text)
+{
+    c->dropped = 0;
+    if (note[0] != '\0')
+        console_actions_log(c, note);
+    console_actions_log(c, text);
+}
+
 bool console_actions_trace(struct console_actions *c, const char *text, size_t room)
 {
     char note[48];
 
-    note[0] = '\0';
-    if (c->trace_dropped != 0)
-        (void)fmt_snprintf(note, sizeof note, "(%u trace lines dropped, console busy)\n", (unsigned)c->trace_dropped);
-    /* the line and the note, each with the line break and the prompt that console_actions_log adds around it */
-    const size_t per_line = 4u + CONSOLE_ACTIONS_TRACE_PROMPT_ROOM;
-    const size_t need = wire_length(text) + per_line + (note[0] != '\0' ? wire_length(note) + per_line : 0u);
-
-    if (c->writing != 0 || need > room) {
-        if (c->trace_dropped != UINT16_MAX)
-            ++c->trace_dropped;
+    drop_note(c, note, sizeof note);
+    if (c->writing != 0 || line_need(text, note) > room) {
+        count_drop(c);
         return false;
     }
-    c->trace_dropped = 0;
-    if (note[0] != '\0')
-        console_actions_log(c, note);
-    console_actions_log(c, text);
+    print_line(c, note, text);
+    return true;
+}
+
+static uint32_t uptime_now(const struct console_actions *c) { return *(const volatile uint32_t *)&c->app->uptime_ms; }
+
+/* Adds a tenth of the uptime since the last refill, up to the burst. */
+static void budget_refill(struct console_actions *c, uint32_t now)
+{
+    const uint32_t gain = (now - c->budget_stamp_ms) / CONSOLE_ACTIONS_LOG_WAIT_SHARE;
+
+    c->budget_stamp_ms += gain * CONSOLE_ACTIONS_LOG_WAIT_SHARE;
+    if (gain >= (uint32_t)(CONSOLE_ACTIONS_LOG_WAIT_BURST_MS - c->wait_budget_ms))
+        c->wait_budget_ms = CONSOLE_ACTIONS_LOG_WAIT_BURST_MS;
+    else
+        c->wait_budget_ms += (int32_t)gain;
+}
+
+bool console_actions_log_line(struct console_actions *c, const char *text, size_t room)
+{
+    char note[48];
+
+    if (!c->running) {
+        console_actions_log(c, text);
+        return true;
+    }
+    if (!c->attached)
+        return false;
+    drop_note(c, note, sizeof note);
+    const uint32_t start = uptime_now(c);
+    budget_refill(c, start);
+    if (line_need(text, note) > room && c->wait_budget_ms <= 0) {
+        count_drop(c);
+        return false;
+    }
+    print_line(c, note, text);
+    uint32_t spent = uptime_now(c) - start;
+    if (spent > (uint32_t)CONSOLE_ACTIONS_LOG_WAIT_DEBT_MAX)
+        spent = (uint32_t)CONSOLE_ACTIONS_LOG_WAIT_DEBT_MAX;
+    c->wait_budget_ms -= (int32_t)spent;
+    if (c->wait_budget_ms < -CONSOLE_ACTIONS_LOG_WAIT_DEBT_MAX)
+        c->wait_budget_ms = -CONSOLE_ACTIONS_LOG_WAIT_DEBT_MAX;
     return true;
 }
 

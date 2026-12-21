@@ -121,6 +121,7 @@ void port_console_redirect(int (*read_key)(void *ctx), void (*write)(void *ctx, 
 }
 
 void port_console_print_serial(const char *text) { (void)text; }
+size_t port_console_serial_room(void) { return SIZE_MAX; }
 void port_console_log(const char *text) { (void)text; }
 
 bool port_in_interrupt(void) { return in_interrupt; }

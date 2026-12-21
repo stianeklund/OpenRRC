@@ -20,13 +20,18 @@ void port_console_sip_audio_notice(void);
  * loop back into the session they describe. */
 void port_console_print_serial(const char *text);
 
+/* Bytes port_console_print_serial takes now without waiting (SIZE_MAX while UART0 does not carry the console: the text is
+ * dropped there anyway). A producer that prints often checks it and keeps or drops its text instead of waiting. */
+size_t port_console_serial_room(void);
+
 /* Moves the console's key input and text output to another channel (the Telnet session, the USB HID terminal); all NULL
  * restores the UART. `room` (may be NULL: no limit) tells how many bytes `write` takes without waiting: trace lines that
  * do not fit are dropped, as on the UART. */
 void port_console_redirect(int (*read_key)(void *ctx), void (*write)(void *ctx, const uint8_t *data, size_t len),
                            size_t (*room)(void *ctx), void *ctx);
 
-/* System log sink: text to the console UART (LF as CR LF); dropped while the console is detached. */
+/* Port text to the console UART (LF as CR LF), waiting for room (rare lines: the USB power-down notice); dropped while the
+ * console is detached. The system log sink (platform_hal log) is budgeted instead, see console_actions_log_line. */
 void port_console_log(const char *text);
 
 #endif

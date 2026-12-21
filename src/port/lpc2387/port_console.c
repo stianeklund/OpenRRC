@@ -61,8 +61,18 @@ static struct text_ring g_irq_text;
 static uint16_t g_irq_dropped_seen;
 static bool g_irq_draining;
 
-/* Main loop: prints the queued lines, oldest first. Console output can log again (the Telnet writer polls the network);
- * those lines print directly, after the ones already taken. */
+/* Bytes the console's channel takes now without waiting: the free space of the UART0 ring, or what the redirected console
+ * (Telnet) reports; a channel that cannot tell (the USB HID terminal) gives SIZE_MAX. */
+static size_t console_room(void)
+{
+    if (g_redirect.write != NULL)
+        return g_redirect.room != NULL ? g_redirect.room(g_redirect.ctx) : SIZE_MAX;
+    return uart_port_tx_free(&g_app->uart[UART_ID_0]);
+}
+
+/* Main loop: prints the queued lines, oldest first, as log lines: a busy console drops them (counted) instead of holding the
+ * main loop. Console output can log again (the Telnet writer polls the network); those lines print directly, after the
+ * ones already taken. */
 static void irq_text_drain(void)
 {
     char line[IRQ_LINE_MAX];
@@ -71,7 +81,7 @@ static void irq_text_drain(void)
         return;
     g_irq_draining = true;
     while (text_ring_get(&g_irq_text, line, sizeof line))
-        console_actions_log(&g_console, line);
+        (void)console_actions_log_line(&g_console, line, console_room());
     const uint16_t dropped = g_irq_text.dropped;
     if (dropped != g_irq_dropped_seen) {
         char text[64];
@@ -195,21 +205,18 @@ static void console_log(void *ctx, const char *line)
     if (irq_text_defer(line))
         return;
     irq_text_drain();   /* the lines of the handlers came first */
-    console_actions_log(&g_console, line);
+    (void)console_actions_log_line(&g_console, line, console_room());   /* dropped, not waited for, on a flooded console */
 }
 
-/* COMx and WinKeyer trace lines: the room is the free space of the UART0 ring, or what the redirected console (Telnet)
- * reports; a channel that cannot tell (the USB HID terminal) has only the guard against nested output. */
+/* COMx and WinKeyer trace lines: printed only when they fit now (console_room); a channel that cannot tell (the USB HID
+ * terminal) has only the guard against nested output. */
 static void console_trace_line(void *ctx, const char *line)
 {
     (void)ctx;
     if (irq_text_defer(line))
         return;
     irq_text_drain();
-    size_t room = uart_port_tx_free(&g_app->uart[UART_ID_0]);
-    if (g_redirect.write != NULL)
-        room = g_redirect.room != NULL ? g_redirect.room(g_redirect.ctx) : SIZE_MAX;
-    (void)console_actions_trace(&g_console, line, room);
+    (void)console_actions_trace(&g_console, line, console_room());
 }
 
 /* No interrupt handler prints through here today; one that did would get its text printed later as a log line. */
@@ -256,6 +263,11 @@ void port_console_print_serial(const char *text)
     console_actions_print(&g_console, text);
     console_actions_set_attached(&g_console, saved_attached);
     g_redirect = saved;
+}
+
+size_t port_console_serial_room(void)
+{
+    return uart0_console_enabled() ? uart_port_tx_free(&g_app->uart[UART_ID_0]) : SIZE_MAX;
 }
 
 void port_console_redirect(int (*read_key)(void *ctx), void (*write)(void *ctx, const uint8_t *data, size_t len),

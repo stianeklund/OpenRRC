@@ -16,7 +16,10 @@ enum {
     CONSOLE_ACTIONS_PROMPT_MAX = 40,          /* longest answer to a sys menu prompt (a host name fits the 33 bytes of the STUN client) */
     CONSOLE_ACTIONS_DNS_WAIT_POLLS = 1500,    /* 10 ms polls until a console DNS query is given up (15 s, the resolver's own schedule) */
     CONSOLE_ACTIONS_WDT_DEFAULTS_MS = 60000,  /* watchdog around the "set defaults" dialogs (0xea60) */
-    CONSOLE_ACTIONS_TRACE_PROMPT_ROOM = 40    /* room kept for the prompt a log line prints again ("openrrc/<page>> " plus CR LF) */
+    CONSOLE_ACTIONS_TRACE_PROMPT_ROOM = 40,   /* room kept for the prompt a log line prints again ("openrrc/<page>> " plus CR LF) */
+    CONSOLE_ACTIONS_LOG_WAIT_BURST_MS = 1000, /* waiting for console room that log lines may do at once after a quiet spell */
+    CONSOLE_ACTIONS_LOG_WAIT_SHARE = 10,      /* the wait budget refills by 1 ms per this many ms of uptime (a tenth) */
+    CONSOLE_ACTIONS_LOG_WAIT_DEBT_MAX = 60000 /* one write counts at most this long against the budget */
 };
 
 struct app;
@@ -51,7 +54,10 @@ struct console_actions {
     bool waiting;                 /* a prompt is waiting for a key (wait_key) */
     uint8_t audio_mode;           /* audio menu path last chosen (0 idle .. 3 rtp), 0xff = none yet */
     uint8_t writing;              /* console output in progress (nesting depth) */
-    uint16_t trace_dropped;       /* trace lines dropped since the last one printed */
+    uint16_t dropped;             /* log and trace lines dropped since the last one printed */
+    bool running;                 /* the main loop runs (first console poll): log lines are budgeted from here on */
+    int32_t wait_budget_ms;       /* waiting for console room that log lines may still do (console_actions_log_line) */
+    uint32_t budget_stamp_ms;     /* uptime up to which the budget has been refilled */
 };
 
 void console_actions_init(struct console_actions *c, struct app *app, struct audio_platform *audio,
@@ -79,5 +85,15 @@ void console_actions_print(struct console_actions *c, const char *text);   /* ra
  * OpenRRC change: v2.95 waits for room, which stalls the main loop (audio, RTP) while frames arrive faster than the
  * console sends them. */
 bool console_actions_trace(struct console_actions *c, const char *text, size_t room);
+
+/* A log line of the running system (every module's log, the lines queued by interrupt handlers): printed at once when it
+ * fits in `room` (as for console_actions_trace). Otherwise it waits for room, as console_actions_log does, only while the
+ * wait budget lasts: up to CONSOLE_ACTIONS_LOG_WAIT_BURST_MS at once, refilled by a tenth of the uptime. With the budget
+ * spent the line is dropped and counted like a trace line, so a flood of log lines (debug level 3 logs every radio control
+ * datagram) slows the main loop by a tenth at most. Until the main loop runs (boot), every line waits as before.
+ * Returns true when printed.
+ * OpenRRC change: v2.95 waits for room for every line. The main loop then runs at the speed of the console, the scheduler
+ * counts one tick per pass, and the watchdog, fed from the 1 s group, resets the unit. */
+bool console_actions_log_line(struct console_actions *c, const char *text, size_t room);
 
 #endif

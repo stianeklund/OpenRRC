@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "app/app_main.h"
@@ -29,6 +30,10 @@ void port_console_print_serial(const char *text)
     if (strlen(g_printed) + strlen(text) < sizeof g_printed)
         strcat(g_printed, text);
 }
+
+static size_t g_serial_room = SIZE_MAX;
+
+size_t port_console_serial_room(void) { return g_serial_room; }
 
 static char g_logged[64];
 
@@ -286,6 +291,17 @@ static void test_stall_unknown_request(void)
     CHECK_EQ_STR("usb: endpoint 0 stalled\n", g_printed);
     port_usb_tick_1ms();
     CHECK_EQ_STR("usb: endpoint 0 stalled\n", g_printed);
+
+    /* OpenRRC change: a busy console does not hold the 1 ms service; the line waits in the queue until it fits whole. */
+    g_printed[0] = '\0';
+    inject_setup(setup);
+    g_serial_room = strlen("usb: endpoint 0 stalled") + 1u;
+    port_usb_tick_1ms();
+    CHECK_EQ_STR("", g_printed);
+    g_serial_room = strlen("usb: endpoint 0 stalled") + 2u;
+    port_usb_tick_1ms();
+    CHECK_EQ_STR("usb: endpoint 0 stalled\n", g_printed);
+    g_serial_room = SIZE_MAX;
 
     /* The device qualifier stalls without a line. */
     g_printed[0] = '\0';

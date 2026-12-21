@@ -465,11 +465,15 @@ static void usb_dev_log(void *ctx, uint8_t tag, const char *line)
     g_usb_log.head = next;
 }
 
-/* usb_device hands over one line without its LF; the log strings end in "\n". */
+/* usb_device hands over one line without its LF; the log strings end in "\n". A line waits in the queue until the console
+ * takes it whole without waiting: the 1 ms service never holds the main loop for console output, and while the queue is
+ * full the ISR drops new lines. */
 static void usb_log_flush(void)
 {
     while (g_usb_log.tail != g_usb_log.head) {
         const uint8_t tail = g_usb_log.tail;
+        if (port_console_serial_room() < strlen(g_usb_log.text[tail]) + 2u)
+            return;
         port_console_print_serial(g_usb_log.text[tail]);
         port_console_print_serial("\n");
         g_usb_log.tail = (uint8_t)((tail + 1u) % USB_LOG_LINES);

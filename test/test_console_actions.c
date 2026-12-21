@@ -49,6 +49,8 @@ struct rig {
     unsigned starved_reads;
     const char *nested_trace;   /* io_write: a trace line raised while the console writes (a Telnet writer polling the network) */
     bool nested_printed;
+    unsigned write_ms_per_100_bytes;   /* io_write: uptime the write takes (a full UART ring drains at the baud rate) */
+    unsigned write_cost;               /* io_write: the part of a millisecond not counted yet, in 1/100 ms */
 };
 
 static int io_read(void *c)
@@ -65,6 +67,9 @@ static void io_write(void *c, const uint8_t *d, size_t n)
     for (size_t i = 0; i < n && r->out_len + 1 < sizeof r->out; ++i)
         r->out[r->out_len++] = (char)d[i];
     r->out[r->out_len] = '\0';
+    r->write_cost += (unsigned)n * r->write_ms_per_100_bytes;
+    r->app.uptime_ms += r->write_cost / 100u;
+    r->write_cost %= 100u;
     if (r->nested_trace != NULL) {
         const char *line = r->nested_trace;
         r->nested_trace = NULL;
@@ -894,14 +899,14 @@ static void test_trace_lines_drop_when_the_console_is_busy(void)
     CHECK(!console_actions_trace(&r.con, line, need - 1u));
     CHECK(!console_actions_trace(&r.con, line, 0));
     CHECK_EQ_INT(0, (int)r.out_len);
-    CHECK_EQ_INT(2, r.con.trace_dropped);
+    CHECK_EQ_INT(2, r.con.dropped);
     CHECK(!console_actions_trace(&r.con, line, need));   /* the count line needs room of its own */
-    CHECK_EQ_INT(3, r.con.trace_dropped);
+    CHECK_EQ_INT(3, r.con.dropped);
     CHECK(console_actions_trace(&r.con, "COM0-TX: FA00014095200;[14]\n", SIZE_MAX));
-    const char *note = strstr(r.out, "(3 trace lines dropped, console busy)\r\n");
+    const char *note = strstr(r.out, "(3 log lines dropped, console busy)\r\n");
     CHECK(note != NULL);
     CHECK(note != NULL && strstr(note, "COM0-TX: FA00014095200;[14]\r\n") != NULL);
-    CHECK_EQ_INT(0, r.con.trace_dropped);
+    CHECK_EQ_INT(0, r.con.dropped);
 
     /* a trace raised while the console writes (Telnet's writer polls the network) is dropped, not nested */
     r.out_len = 0;
@@ -911,7 +916,7 @@ static void test_trace_lines_drop_when_the_console_is_busy(void)
     CHECK(r.nested_trace == NULL);
     CHECK(!r.nested_printed);
     CHECK(strstr(r.out, "nested") == NULL);
-    CHECK_EQ_INT(1, r.con.trace_dropped);
+    CHECK_EQ_INT(1, r.con.dropped);
     CHECK_EQ_INT(0, r.con.writing);
 
     /* a detached console prints nothing either way */
@@ -921,6 +926,89 @@ static void test_trace_lines_drop_when_the_console_is_busy(void)
     r.out[0] = '\0';
     (void)console_actions_trace(&r.con, line, SIZE_MAX);
     CHECK_EQ_INT(0, (int)r.out_len);
+}
+
+/* OpenRRC change: a log line of the running system waits for console room only while its wait budget lasts (a burst, then a
+ * tenth of the uptime); then it is dropped and counted like a trace line. A flood of log lines (debug level 3 logs every
+ * radio control datagram) held the main loop at the speed of a 38400 baud console until the watchdog reset the unit. */
+static void test_log_lines_drop_when_the_console_is_flooded(void)
+{
+    struct rig r;
+    const char *line = "[   89.448] radio  debug  sending a 13-byte message\n";
+
+    rig_init(&r);
+    r.app.uptime_ms = 3000;
+    r.write_ms_per_100_bytes = 26;   /* 38400 baud with a full ring: a byte every 0.26 ms */
+
+    /* boot: before the main loop runs every line waits, whatever it costs */
+    for (unsigned i = 0; i < 100; ++i)
+        CHECK(console_actions_log_line(&r.con, line, 0));
+    CHECK_EQ_INT(0, r.con.dropped);
+    CHECK_EQ_INT(CONSOLE_ACTIONS_LOG_WAIT_BURST_MS, r.con.wait_budget_ms);
+
+    /* running: a line that fits costs no budget */
+    console_actions_poll(&r.con);
+    CHECK(r.con.running);
+    r.write_ms_per_100_bytes = 0;
+    CHECK(console_actions_log_line(&r.con, line, SIZE_MAX));
+    CHECK_EQ_INT(CONSOLE_ACTIONS_LOG_WAIT_BURST_MS, r.con.wait_budget_ms);
+
+    /* a flood on a full console: the burst is spent on waiting, then lines drop without waiting */
+    r.write_ms_per_100_bytes = 26;
+    const uint32_t flood_start = r.app.uptime_ms;
+    unsigned printed = 0;
+    while (printed < 1000u && console_actions_log_line(&r.con, line, 0))
+        ++printed;
+    CHECK(printed > 10 && printed < 1000u);
+    /* the burst, plus the tenth it refills while it is spent, plus one line */
+    CHECK(r.app.uptime_ms - flood_start < CONSOLE_ACTIONS_LOG_WAIT_BURST_MS * 5u / 4u);
+    CHECK_EQ_INT(1, r.con.dropped);
+    const uint32_t before_drops = r.app.uptime_ms;
+    for (unsigned i = 0; i < 20; ++i)
+        CHECK(!console_actions_log_line(&r.con, line, 0));
+    CHECK_EQ_INT(21, r.con.dropped);
+    CHECK_EQ_INT((int)before_drops, (int)r.app.uptime_ms);   /* a dropped line costs no time */
+
+    /* the budget refills with a tenth of the uptime; the next line out carries the count */
+    r.app.uptime_ms += 1000;
+    r.out_len = 0;
+    r.out[0] = '\0';
+    CHECK(console_actions_log_line(&r.con, line, 0));
+    const char *note = strstr(r.out, "(21 log lines dropped, console busy)\r\n");
+    CHECK(note != NULL);
+    CHECK(note != NULL && strstr(note, "sending a 13-byte message\r\n") != NULL);
+    CHECK_EQ_INT(0, r.con.dropped);
+
+    /* a long flood: one line per main-loop pass of 1 ms; waiting takes a tenth of the time at most */
+    const uint32_t t0 = r.app.uptime_ms;
+    uint32_t waited = 0;
+    unsigned out = 0, lost = 0;
+    while (r.app.uptime_ms - t0 < 20000u) {
+        const uint32_t before = r.app.uptime_ms;
+        if (console_actions_log_line(&r.con, line, 0))
+            ++out;
+        else
+            ++lost;
+        waited += r.app.uptime_ms - before;
+        ++r.app.uptime_ms;
+        r.out_len = 0;
+    }
+    CHECK(out > 50);
+    CHECK(lost > out);
+    CHECK(waited <= 20000u / CONSOLE_ACTIONS_LOG_WAIT_SHARE + 150u);   /* plus the budget left from above and one line */
+
+    /* the watchdog view: the longest stretch without a short pass stays far below its 5 s */
+    CHECK(CONSOLE_ACTIONS_LOG_WAIT_BURST_MS < 5000);
+
+    /* a detached console prints nothing and counts nothing */
+    settings_set_number(&r.app.settings, SETTING_UART0_MODE, 1);
+    console_actions_attach(&r.con);
+    r.con.dropped = 0;
+    r.out_len = 0;
+    r.out[0] = '\0';
+    CHECK(!console_actions_log_line(&r.con, line, 0));
+    CHECK_EQ_INT(0, (int)r.out_len);
+    CHECK_EQ_INT(0, r.con.dropped);
 }
 
 static void test_flash_delete_profiles_and_radio_usb_actions(void)
@@ -1185,6 +1273,7 @@ int main(void)
     RUN(test_hwtest_output_mapping);
     RUN(test_banner_uses_crlf);
     RUN(test_trace_lines_drop_when_the_console_is_busy);
+    RUN(test_log_lines_drop_when_the_console_is_flooded);
     RUN(test_flash_keys_print_format);
     RUN(test_tone_keys_drive_voices);
     RUN(test_codec_register_write_and_read);
