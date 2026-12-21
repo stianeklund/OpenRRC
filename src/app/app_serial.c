@@ -178,6 +178,9 @@ static void com_pollers_bind(struct app *a)
     com_pollers_init(&a->com_pollers, &hal, a);
 }
 
+/* USB flow control on COM3 while its function reads the port (com3_fifo_set_flow_control). */
+static bool com3_reads_the_port(uint8_t mode) { return mode == COM_FUNCTION_WINKEYER || mode == COM_FUNCTION_COM3_PACKET; }
+
 /* COM function setup (port, mode, terminator, rts/cts): the app keeps the values for the radio modes and hands them to the pollers. */
 void app_com_function_set(struct app *a, unsigned port, uint8_t mode, uint8_t terminator, uint8_t rts_cts)
 {
@@ -185,6 +188,8 @@ void app_com_function_set(struct app *a, unsigned port, uint8_t mode, uint8_t te
         return;
     a->com_function[port - 1] = (struct app_com_function){mode, terminator, rts_cts};
     com_pollers_configure(&a->com_pollers, port, mode, terminator, rts_cts != 0);
+    if (port == 3)
+        com3_fifo_set_flow_control(&a->com3, com3_reads_the_port(mode));
 }
 
 void app_serial_poll(struct app *a)
@@ -238,6 +243,7 @@ void app_serial_boot_uarts(struct app *a)
         app_serial_open_uart(a, UART_ID_0, num16(a, SETTING_UART0_BAUD_RATE), num8(a, SETTING_UART0_DATA_BITS),
                              num8(a, SETTING_UART0_STOP_BITS), num8(a, SETTING_UART0_PARITY));
     com3_fifo_init(&a->com3, &fifo_hal, control_panel(a));
+    com3_fifo_set_flow_control(&a->com3, com3_reads_the_port(a->com_function[2].mode));
 }
 
 /* The serial entries of the radio control and radio mode HAL tables; boot_radio fills the rest. */

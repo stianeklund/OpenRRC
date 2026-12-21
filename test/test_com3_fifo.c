@@ -98,6 +98,26 @@ static void test_from_host_overflow_drops_newest(void)
     CHECK_EQ_INT(255, com3_fifo_pop_from_host(&c));
 }
 
+/* USB flow control: with it on, the room is the free space of the ring; off, or on a radio site, a whole ring (the USB
+ * port then takes every packet and push_from_host drops the excess, as before). */
+static void test_from_host_room(void)
+{
+    struct com3_fifo c;
+    struct fake f;
+    uint8_t ten[10] = {0};
+    setup(&c, &f, true);
+    com3_fifo_push_from_host(&c, ten, sizeof ten);
+    CHECK_EQ_INT(COM3_FIFO_SIZE, com3_fifo_from_host_room(&c));
+    com3_fifo_set_flow_control(&c, true);
+    CHECK_EQ_INT(COM3_FIFO_SIZE - 10, com3_fifo_from_host_room(&c));
+    CHECK_EQ_INT(f.lock_depth, 0);
+    setup(&c, &f, false);
+    com3_fifo_set_flow_control(&c, true);
+    CHECK_EQ_INT(COM3_FIFO_SIZE, com3_fifo_from_host_room(&c));
+    setup(&c, &f, true);
+    CHECK(!c.flow_control);                         /* init turns it off */
+}
+
 static void test_to_host_batch_kicks_once(void)
 {
     struct com3_fifo c;
@@ -231,6 +251,7 @@ int main(void)
     RUN(test_constants_match_reference);
     RUN(test_from_host_fifo_order_and_wrap);
     RUN(test_from_host_overflow_drops_newest);
+    RUN(test_from_host_room);
     RUN(test_to_host_batch_kicks_once);
     RUN(test_to_host_overflow);
     RUN(test_non_panel_gating);

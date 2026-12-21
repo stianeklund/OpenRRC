@@ -305,6 +305,20 @@ static int cdc_read(void *ctx, uint8_t ep, uint8_t *buf, size_t cap)
     return n;
 }
 
+/* Flow-controlled CDC OUT (usb_cdc rx_room): the packet is read and its buffer left full, so the controller answers the
+ * host's next packet with NAK; release re-arms the buffer once usb_cdc has handed over the whole packet. */
+static int cdc_read_held(void *ctx, uint8_t ep, uint8_t *buf, size_t cap)
+{
+    (void)ctx;
+    return read_endpoint(ep, buf, cap, false);
+}
+
+static bool cdc_release(void *ctx, uint8_t ep)
+{
+    (void)ctx;
+    return ep_command(physical_index(ep), SIE_CMD_SELECT_ENDPOINT, false, 0) && sie_command(SIE_CMD_CLEAR_BUFFER);
+}
+
 static bool release_hid_out_locked(void)
 {
     if (!g_hid_out_held) {
@@ -340,6 +354,7 @@ static void handle_device_status(void)
     if ((status & DEVICE_STATUS_RESET) != 0) {
         bus_reset_endpoints();
         g_hid_out_held = false;
+        usb_cdc_bus_reset(&g_cdc);
         usb_device_bus_reset(&g_dev);
     }
     if ((status & DEVICE_STATUS_SUSPEND_CHANGE) != 0 && (status & DEVICE_STATUS_SUSPEND) != 0) {
@@ -483,6 +498,7 @@ void port_usb_setup(struct app *app)
     };
     static const struct usb_cdc_hal cdc_hal = {
         .ctx = NULL, .write = cdc_write, .read = cdc_read, .lock = cdc_lock, .unlock = cdc_unlock,
+        .read_held = cdc_read_held, .release = cdc_release,
     };
     g_app = app;
     g_hid_attached = false;

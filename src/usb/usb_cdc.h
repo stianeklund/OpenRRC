@@ -38,6 +38,10 @@ struct usb_cdc_port_hooks {
     void (*rx)(void *ctx, const uint8_t *data, size_t len);   /* bytes from the host */
     void (*line_coding)(void *ctx, const uint8_t block[USB_CDC_LINE_CODING_LEN]);
     void (*control_lines)(void *ctx, bool dtr, bool rts);
+    /* Optional flow control: bytes `rx` takes now. A packet that does not fit whole is kept: its endpoint buffer is
+     * not re-armed, so the host's next packet is refused (NAK) until usb_cdc_tick has handed over the rest. NULL: every
+     * packet is passed on at once. Needs the HAL's read_held and release. */
+    size_t (*rx_room)(void *ctx);
 };
 
 struct usb_cdc_hal {
@@ -47,6 +51,17 @@ struct usb_cdc_hal {
     int (*read)(void *ctx, uint8_t ep_out_address, uint8_t *buf, size_t cap);
     void (*lock)(void *ctx);
     void (*unlock)(void *ctx);
+    /* For flow-controlled ports: read one OUT packet without re-arming its buffer (-1: none), and re-arm it. */
+    int (*read_held)(void *ctx, uint8_t ep_out_address, uint8_t *buf, size_t cap);
+    bool (*release)(void *ctx, uint8_t ep_out_address);
+};
+
+/* An OUT packet of a flow-controlled port that is not handed over yet. */
+struct usb_cdc_rx_hold {
+    bool held;                   /* data[pos..len) is still to go; the endpoint buffer is not re-armed */
+    uint8_t len, pos;
+    uint8_t waiting;             /* OUT events that came in while held: packets still in the endpoint (double buffer) */
+    uint8_t data[USB_CDC_PACKET];
 };
 
 struct usb_cdc_pump {
@@ -66,6 +81,7 @@ struct usb_cdc {
     void *hid_ctx;
     const struct usb_device *device;   /* its `connected` flag gates every pump */
     struct usb_cdc_pump pump[USB_CDC_PORT_COUNT];
+    struct usb_cdc_rx_hold rx[USB_CDC_PORT_COUNT];
     uint8_t line_coding[USB_CDC_PORT_COUNT][USB_CDC_LINE_CODING_LEN];
     uint8_t hid_idle, hid_protocol;
     uint8_t hid_report[USB_HID_REPORT_LEN];   /* last SET_REPORT data, returned by GET_REPORT */
@@ -89,8 +105,12 @@ bool usb_cdc_in_complete(struct usb_cdc *c, uint8_t ep_address);
 /* "Something may be waiting": the pump without force (callers: the serial layer). */
 void usb_cdc_kick(struct usb_cdc *c, enum usb_cdc_port_id port);
 
-/* 1 ms tick: forced retry of a pump after USB_CDC_RETRY_TICKS without a completion. */
+/* 1 ms tick: forced retry of a pump after USB_CDC_RETRY_TICKS without a completion, and the rest of a held OUT packet
+ * for each flow-controlled port that has room again. */
 void usb_cdc_tick(struct usb_cdc *c);
+
+/* USB bus reset: the controller has emptied the endpoint buffers, so nothing is held any more. */
+void usb_cdc_bus_reset(struct usb_cdc *c);
 
 /* CDC SerialState notification (10 bytes on the port's notification endpoint). */
 bool usb_cdc_send_serial_state(struct usb_cdc *c, enum usb_cdc_port_id port, bool dcd, bool dsr, bool ring);

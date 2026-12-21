@@ -109,7 +109,7 @@ static void fk_hid_in(void *c) { ++((struct rig *)c)->hid_in; }
 static void rig_init(struct rig *r, bool fake_ports)
 {
     struct usb_device_hal dh = {r, e_write, e_stall, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
-    struct usb_cdc_hal ch = {r, b_write, b_read, b_lock, b_unlock};
+    struct usb_cdc_hal ch = {r, b_write, b_read, b_lock, b_unlock, NULL, NULL};
     memset(r, 0, sizeof *r);
     usb_device_init(&r->dev, &dh, NULL, NULL);
     usb_cdc_init(&r->cdc, &ch, &r->dev);
@@ -118,7 +118,7 @@ static void rig_init(struct rig *r, bool fake_ports)
     usb_device_bus_reset(&r->dev);
     usb_cdc_set_hid(&r->cdc, r, fk_hid, fk_hid_in);
     if (fake_ports) {
-        struct usb_cdc_port_hooks h = {r, fk_pending, fk_pop, fk_rx, fk_lc, fk_lines};
+        struct usb_cdc_port_hooks h = {r, fk_pending, fk_pop, fk_rx, fk_lc, fk_lines, NULL};
         for (int p = 0; p < USB_CDC_PORT_COUNT; ++p) {
             usb_cdc_set_port(&r->cdc, (enum usb_cdc_port_id)p, &h);
         }

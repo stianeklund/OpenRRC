@@ -140,6 +140,20 @@ static void test_com3_is_ignored_on_a_radio_site(void)
     CHECK(strstr(f.events, "udp9/255:6162;") != NULL);
 }
 
+/* WinKeyer on COM3 takes every waiting byte in one pass, so the USB flow control lets the PC's next packet in at once. */
+static void test_winkeyer_on_com3_takes_every_waiting_byte(void)
+{
+    struct fake f;
+    struct com_pollers p = make(&f);
+
+    com_pollers_configure(&p, 3, COM_FUNCTION_WINKEYER, 0, false);
+    p.env.control_panel = true;
+    feed(&f, 3, "CQ");
+    com_pollers_poll(&p);
+    CHECK_EQ_INT(2, f.head[3]);
+    CHECK_EQ_STR("wk30:43;wk30:51;", f.events);
+}
+
 static void test_cts_is_reported_on_change_only(void)
 {
     struct fake f;
@@ -192,6 +206,7 @@ int main(void)
     RUN(test_packet_function_waits_for_the_idle_gap);
     RUN(test_overflow_drops_the_byte_and_keeps_the_frame);
     RUN(test_com3_is_ignored_on_a_radio_site);
+    RUN(test_winkeyer_on_com3_takes_every_waiting_byte);
     RUN(test_cts_is_reported_on_change_only);
     RUN(test_rts_is_raised_when_the_input_goes_high_after_a_low);
     RUN(test_no_call_clears_the_cts_memo_and_raises_rts);

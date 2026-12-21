@@ -66,6 +66,7 @@ void com3_fifo_init(struct com3_fifo *f, const struct com3_fifo_hal *hal, bool c
     ring_clear(&f->to_host);
     f->hold = false;
     f->control_panel = control_panel;
+    f->flow_control = false;
     f->dropped_from_host = 0;
     f->dropped_to_host = 0;
     f->hal = *hal;
@@ -82,6 +83,24 @@ void com3_fifo_push_from_host(struct com3_fifo *f, const uint8_t *data, size_t l
             count_drop(&f->dropped_from_host);
         }
     }
+    unlock(f);
+}
+
+size_t com3_fifo_from_host_room(struct com3_fifo *f)
+{
+    size_t room = COM3_FIFO_SIZE;
+    lock(f);
+    if (f->control_panel && f->flow_control) {
+        room = (size_t)(COM3_FIFO_SIZE - f->from_host.count);
+    }
+    unlock(f);
+    return room;
+}
+
+void com3_fifo_set_flow_control(struct com3_fifo *f, bool on)
+{
+    lock(f);
+    f->flow_control = on;
     unlock(f);
 }
 

@@ -45,6 +45,7 @@ static struct chip {
     uint8_t dev_status;
     uint8_t ep_status[PHYS_COUNT];
     struct rx_packet rx[PHYS_COUNT];
+    struct rx_packet rx_next[PHYS_COUNT];   /* second buffer of a double-buffered OUT endpoint: moves up on "clear buffer" */
     size_t rx_words_read;
     uint8_t tx_buf[1024];
     size_t tx_bytes;
@@ -90,7 +91,8 @@ static void command_phase(uint8_t cmd)
         p->len = chip.tx_len;
         memcpy(p->data, chip.tx_buf, p->len < sizeof p->data ? p->len : sizeof p->data);
     } else if (cmd == 0xf2) {                             /* clear buffer: the received packet is consumed */
-        chip.rx[chip.selected].valid = false;
+        chip.rx[chip.selected] = chip.rx_next[chip.selected];
+        chip.rx_next[chip.selected].valid = false;
     }
     raise(DEVINT_CCEMPTY);
 }

@@ -30,6 +30,7 @@ struct com3_fifo {
     struct com3_ring to_host;      /* FSK -> PC */
     bool hold;                     /* suppresses the transmit kick */
     bool control_panel;            /* every operation except pop_from_host is a no-op when false */
+    bool flow_control;             /* the USB port waits for room instead of dropping (com3_fifo_from_host_room) */
     uint32_t dropped_from_host;    /* bytes lost to a full ring (saturating) */
     uint32_t dropped_to_host;
     struct com3_fifo_hal hal;
@@ -46,6 +47,15 @@ void com3_fifo_init(struct com3_fifo *f, const struct com3_fifo_hal *hal, bool c
 
 /* USB OUT data from the PC. Excess bytes are dropped. */
 void com3_fifo_push_from_host(struct com3_fifo *f, const uint8_t *data, size_t len);
+
+/* Bytes the USB port may hand to push_from_host now. With flow control on, the free space of the ring: the port keeps
+ * the rest of a packet and the PC waits. Off, or on a unit that is not a control panel, a whole ring: the port takes
+ * every packet at once and the excess is dropped, as v2.95 does. */
+size_t com3_fifo_from_host_room(struct com3_fifo *f);
+
+/* Flow control on while COM3 runs a function that reads the port (WinKeyer, packet mode). Off for the others: they never
+ * read it, and a PC writing to a port that never drains would wait for ever. */
+void com3_fifo_set_flow_control(struct com3_fifo *f, bool on);
 
 /* Next byte for the FSK transmitter (0..255), or -1 if none. */
 int com3_fifo_pop_from_host(struct com3_fifo *f);

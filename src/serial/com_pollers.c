@@ -313,7 +313,9 @@ static void poll_com3(struct com_pollers *p)
         (void)p->hal->get_byte(p->ctx, PORT_COM3);
         break;
     case COM_FUNCTION_WINKEYER:
-        if ((b = p->hal->get_byte(p->ctx, PORT_COM3)) != -1)
+        /* Deviation from v2.95, which took one byte per pass: every byte waiting, so the USB flow control of COM3 lets
+         * the PC's next packet in at the next 1 ms tick. */
+        while ((b = p->hal->get_byte(p->ctx, PORT_COM3)) != -1)
             p->hal->winkeyer_byte(p->ctx, PORT_COM3, (uint8_t)b);
         break;
     case COM_FUNCTION_COM3_PACKET:

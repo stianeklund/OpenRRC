@@ -291,6 +291,72 @@ void usb_cdc_kick(struct usb_cdc *c, enum usb_cdc_port_id port)
     }
 }
 
+/* ---- OUT flow control ----
+ *
+ * Deviation from v2.95, where a fast host can lose data on COM3: a port with rx_room keeps the rest of a packet and
+ * leaves the endpoint buffer un-armed, so the controller answers the host's next packet with NAK and the host retries until the rest has been taken. Nothing changes on the wire. */
+
+static bool flow_controlled(const struct usb_cdc *c, int port)
+{
+    return c->port[port].rx_room != NULL && c->hal.read_held != NULL && c->hal.release != NULL;
+}
+
+/* Hands over what fits; once the packet is gone, re-arms the endpoint. */
+static void rx_feed(struct usb_cdc *c, int port)
+{
+    struct usb_cdc_rx_hold *r = &c->rx[port];
+    const struct usb_cdc_port_hooks *h = &c->port[port];
+    const size_t left = (size_t)(r->len - r->pos);
+    const size_t room = h->rx_room(h->ctx);
+    const size_t n = left < room ? left : room;
+
+    if (n != 0 && h->rx != NULL) {
+        h->rx(h->ctx, &r->data[r->pos], n);
+    }
+    r->pos = (uint8_t)(r->pos + n);
+    if (r->pos == r->len) {
+        r->held = false;
+        (void)c->hal.release(c->hal.ctx, bulk_out_ep[port]);
+    }
+}
+
+/* Reads the next packet of the endpoint into the hold and hands over what fits. False when there was none. */
+static bool rx_take(struct usb_cdc *c, int port)
+{
+    struct usb_cdc_rx_hold *r = &c->rx[port];
+    const int n = c->hal.read_held(c->hal.ctx, bulk_out_ep[port], r->data, sizeof r->data);
+
+    if (n < 0) {
+        return false;
+    }
+    r->len = (uint8_t)n;
+    r->pos = 0;
+    r->held = true;
+    rx_feed(c, port);
+    return true;
+}
+
+static void rx_service(struct usb_cdc *c, int port)
+{
+    struct usb_cdc_rx_hold *r = &c->rx[port];
+
+    lock(c);
+    while (r->held || r->waiting != 0) {
+        if (r->held) {
+            rx_feed(c, port);
+            if (r->held) {
+                break;   /* still no room */
+            }
+        } else {
+            --r->waiting;
+            if (!rx_take(c, port)) {
+                r->waiting = 0;
+            }
+        }
+    }
+    unlock(c);
+}
+
 void usb_cdc_tick(struct usb_cdc *c)
 {
     for (int i = 0; i < USB_CDC_PORT_COUNT; ++i) {
@@ -298,7 +364,15 @@ void usb_cdc_tick(struct usb_cdc *c)
         if (p->retry != 0 && --p->retry == 0) {
             pump(c, i, true);
         }
+        if (flow_controlled(c, i) && (c->rx[i].held || c->rx[i].waiting != 0)) {
+            rx_service(c, i);
+        }
     }
+}
+
+void usb_cdc_bus_reset(struct usb_cdc *c)
+{
+    memset(c->rx, 0, sizeof c->rx);
 }
 
 static int port_for_bulk(uint8_t ep, bool in)
@@ -320,6 +394,17 @@ bool usb_cdc_out_event(struct usb_cdc *c, uint8_t ep_address)
         return n >= 0 && hid_out(c, buf, (size_t)n);
     }
     int port = port_for_bulk(ep_address, false);
+    if (port >= 0 && flow_controlled(c, port)) {
+        struct usb_cdc_rx_hold *r = &c->rx[port];
+        if (r->held || r->waiting != 0) {
+            /* A packet is still being handed over: this one stays in the endpoint, in order, until the tick reads it. */
+            if (r->waiting != UINT8_MAX) {
+                ++r->waiting;
+            }
+            return true;
+        }
+        return rx_take(c, port);
+    }
     if (port < 0 || c->hal.read == NULL) {
         return false;
     }
@@ -430,6 +515,7 @@ void usb_cdc_hooks_for_uart(struct usb_cdc_port_hooks *h, struct usb_cdc_uart_bi
     h->rx = uart_rx;
     h->line_coding = uart_line_coding;
     h->control_lines = uart_lines;
+    h->rx_room = NULL;
 }
 
 static bool com3_tx_pending(void *ctx)
@@ -445,6 +531,11 @@ static bool com3_tx_pop(void *ctx, uint8_t *out)
 static void com3_rx(void *ctx, const uint8_t *data, size_t len)
 {
     com3_fifo_push_from_host(((struct usb_cdc_com3_binding *)ctx)->fifo, data, len);
+}
+
+static size_t com3_room(void *ctx)
+{
+    return com3_fifo_from_host_room(((struct usb_cdc_com3_binding *)ctx)->fifo);
 }
 
 static void com3_line_coding(void *ctx, const uint8_t block[USB_CDC_LINE_CODING_LEN])
@@ -471,4 +562,5 @@ void usb_cdc_hooks_for_com3(struct usb_cdc_port_hooks *h, struct usb_cdc_com3_bi
     h->rx = com3_rx;
     h->line_coding = com3_line_coding;
     h->control_lines = com3_lines;
+    h->rx_room = com3_room;
 }

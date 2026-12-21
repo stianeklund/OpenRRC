@@ -335,6 +335,114 @@ static void test_bulk_out_is_read_and_rearmed(void)
     CHECK_EQ_INT(0, chip.unknown_accesses);
 }
 
+/* ---- COM3 OUT flow control ---- */
+
+enum { COM3_OUT = 0x0e };
+
+static void com3_configured(bool flow)
+{
+    start_connected();
+    bus_reset();
+    const uint8_t setup[8] = {0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00};
+    inject_setup(setup);
+    in_complete(1);
+    const struct com3_fifo_hal hal = {NULL, NULL, NULL, NULL};
+    com3_fifo_init(&app_mem.com3, &hal, true);
+    com3_fifo_set_flow_control(&app_mem.com3, flow);
+}
+
+/* The host's packet `first`..`first + len - 1` lands in the endpoint (or its second buffer, when the first one is full). */
+static void host_out(uint8_t first, size_t len)
+{
+    const unsigned phys = phys_of(COM3_OUT);
+    struct rx_packet *slot = chip.rx[phys].valid ? &chip.rx_next[phys] : &chip.rx[phys];
+    CHECK(!slot->valid);
+    slot->valid = true;
+    slot->len = len;
+    for (size_t i = 0; i < len; ++i)
+        slot->data[i] = (uint8_t)(first + i);
+    chip.ep_int_st |= 1u << phys;
+    chip.dev_int_st |= DEVINT_EP_SLOW;
+    run_isr();
+}
+
+static void expect_popped(uint8_t first, size_t len)
+{
+    for (size_t i = 0; i < len; ++i)
+        CHECK_EQ_INT((uint8_t)(first + i), com3_fifo_pop_from_host(&app_mem.com3));
+}
+
+/* A packet that does not fit stays in the endpoint (the host gets NAK) and is handed over as the ring drains. */
+static void test_com3_out_waits_for_room(void)
+{
+    com3_configured(true);
+    host_out(0, 64);
+    CHECK_EQ_INT(64, app_mem.com3.from_host.count);
+    CHECK(!chip.rx[phys_of(COM3_OUT)].valid);            /* taken whole: re-armed */
+    host_out(100, 10);
+    CHECK_EQ_INT(64, app_mem.com3.from_host.count);
+    CHECK(chip.rx[phys_of(COM3_OUT)].valid);             /* held: the host's next packet is refused */
+    expect_popped(0, 4);
+    port_usb_tick_1ms();
+    CHECK_EQ_INT(64, app_mem.com3.from_host.count);      /* 4 of the 10 went in */
+    CHECK(chip.rx[phys_of(COM3_OUT)].valid);
+    expect_popped(4, 60);
+    expect_popped(100, 4);
+    port_usb_tick_1ms();
+    CHECK(!chip.rx[phys_of(COM3_OUT)].valid);            /* the rest went in: re-armed */
+    expect_popped(104, 6);
+    CHECK_EQ_INT(-1, com3_fifo_pop_from_host(&app_mem.com3));
+    CHECK_EQ_INT(0, app_mem.com3.dropped_from_host);
+    CHECK_EQ_INT(0, chip.unknown_accesses);
+}
+
+/* A packet that arrives in the second buffer while one is held is read after it, in order. */
+static void test_com3_second_buffer_follows_the_held_packet(void)
+{
+    com3_configured(true);
+    host_out(0, 64);
+    host_out(100, 10);
+    const size_t mark = chip.event_count;
+    host_out(200, 5);                                    /* second buffer: noted, not read */
+    CHECK_EQ_STR("", events_text(mark));
+    CHECK(chip.rx_next[phys_of(COM3_OUT)].valid);
+    expect_popped(0, 64);
+    port_usb_tick_1ms();
+    CHECK(!chip.rx[phys_of(COM3_OUT)].valid);
+    CHECK(!chip.rx_next[phys_of(COM3_OUT)].valid);
+    expect_popped(100, 10);
+    expect_popped(200, 5);
+    CHECK_EQ_INT(-1, com3_fifo_pop_from_host(&app_mem.com3));
+    port_usb_tick_1ms();                                 /* nothing left: no endpoint access */
+    CHECK_EQ_INT(0, chip.unknown_accesses);
+}
+
+/* Without flow control (COM3 in a mode that never reads the port) a packet is taken at once and the excess dropped. */
+static void test_com3_without_flow_control_drops_the_excess(void)
+{
+    com3_configured(false);
+    host_out(0, 64);
+    host_out(100, 10);
+    CHECK(!chip.rx[phys_of(COM3_OUT)].valid);
+    CHECK_EQ_INT(10, app_mem.com3.dropped_from_host);
+    expect_popped(0, 64);
+}
+
+/* A bus reset empties the controller's buffers: a held packet is forgotten and the tick reads nothing. */
+static void test_bus_reset_forgets_a_held_packet(void)
+{
+    com3_configured(true);
+    host_out(0, 64);
+    host_out(100, 10);
+    chip.rx[phys_of(COM3_OUT)].valid = false;           /* what the reset does to the buffer */
+    bus_reset();
+    expect_popped(0, 64);
+    const size_t mark = chip.event_count;
+    port_usb_tick_1ms();
+    CHECK_EQ_STR("", events_text(mark));
+    CHECK_EQ_INT(-1, com3_fifo_pop_from_host(&app_mem.com3));
+}
+
 int main(void)
 {
     RUN(test_shutdown_logs_power_down);   /* must stay first: needs the module before port_usb_setup */
@@ -350,5 +458,9 @@ int main(void)
     RUN(test_stall_unknown_request);
     RUN(test_suspend_countdown_clears_ptt_and_cw);
     RUN(test_bulk_out_is_read_and_rearmed);
+    RUN(test_com3_out_waits_for_room);
+    RUN(test_com3_second_buffer_follows_the_held_packet);
+    RUN(test_com3_without_flow_control_drops_the_excess);
+    RUN(test_bus_reset_forgets_a_held_packet);
     return test_report("port_usb");
 }
