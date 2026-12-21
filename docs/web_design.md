@@ -75,7 +75,9 @@ There is no help frame: the main frame always has the same width. Help goes on t
 
 ## Page size
 
-The server builds a page again for every 1 KiB piece it sends, so the work for a page grows with the square of its size.
+The server builds a page again for every piece of up to 1 KiB it sends, so the work for a page grows with the square of its size.
+The main loop does at most one settings-page render or streaming piece per pass, after servicing the network and RTP.
+The console RTP statistics report this work separately as loop step `0106` (web poll).
 `test_settings_pages_stay_small` in `test_web_pages` holds each settings page under a fixed size for both roles. If a change
 needs more, raise that page's limit on purpose and say why in the commit.
 

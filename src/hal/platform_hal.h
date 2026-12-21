@@ -99,7 +99,7 @@ struct platform_system_hal {
  * 0x05ii 1 s step i, 0x0600 minute task. */
 enum {
     APP_TRACE_RADIO_POLL = 0x0101, APP_TRACE_KEYER_POLL = 0x0102, APP_TRACE_NET_POLL = 0x0103, APP_TRACE_RTP_SEND = 0x0104,
-    APP_TRACE_USB_POLL = 0x0105, APP_TRACE_PER_MS = 0x0200, APP_TRACE_GROUP = 0x0300, APP_TRACE_MINUTE = 0x0600
+    APP_TRACE_USB_POLL = 0x0105, APP_TRACE_WEB_POLL = 0x0106, APP_TRACE_PER_MS = 0x0200, APP_TRACE_GROUP = 0x0300, APP_TRACE_MINUTE = 0x0600
 };
 
 /* ---- 2. Persistent store ---- */
@@ -291,6 +291,7 @@ enum app_service {
     APP_SERVICE_MINUTE,             /* minute task; also run once on every link-up edge */
     APP_SERVICE_USB_POLL,           /* loop step when USB is active */
     APP_SERVICE_KEYER_POLL,         /* loop steps (other modules' pollers) */
+    APP_SERVICE_WEB_POLL,           /* loop step: one web response piece */
     APP_SERVICE_COUNT
 };
 

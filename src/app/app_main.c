@@ -1163,6 +1163,8 @@ void app_poll(struct app *a)
     scheduler_service(&a->sched);
     trace(a, APP_TRACE_USB_POLL);
     hw->services.run(hw->services.ctx, APP_SERVICE_USB_POLL);
+    trace(a, APP_TRACE_WEB_POLL);
+    hw->services.run(hw->services.ctx, APP_SERVICE_WEB_POLL);
 }
 
 void app_tick_1ms(struct app *a)

@@ -291,6 +291,10 @@ void port_tcp_services_run(enum app_service service)
     case APP_SERVICE_TELNET_10MS:
         telnet_periodic_10ms(&g_telnet);
         break;
+    case APP_SERVICE_WEB_POLL:
+        if (g_web_ready)
+            web_server_poll(&g_web);
+        break;
     case APP_SERVICE_TCP_100MS:
         tcp_router_tick_100ms(&g_router);
         break;

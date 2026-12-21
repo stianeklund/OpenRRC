@@ -181,30 +181,35 @@ static void send_and_close(struct http_server *s, struct http_conn *c, void (*se
     http_finish(s, c);
 }
 
-/* Pulls pieces while the transport has room. Ends the response on the first empty piece. */
-static void stream_pump(struct http_server *s, struct http_conn *c)
+/* One producer call per main-loop pass, shared across connections. A batch of TCP ACKs must not run the
+ * page generators back to back before the loop can service RTP again. */
+bool http_server_poll_stream(struct http_server *s)
 {
-    while (c->stream_ops != NULL) {
+    for (unsigned i = 0; i < HTTP_MAX_CONNECTIONS; ++i) {
+        const unsigned slot = (s->stream_next + i) % HTTP_MAX_CONNECTIONS;
+        struct http_conn *c = &s->conns[slot];
+        if (c->stream_ops == NULL)
+            continue;
         size_t room = s->hal.tcp_sndbuf != NULL ? s->hal.tcp_sndbuf(s->hal.ctx, c->pcb) : 0;
         if (room == 0)
-            return;   /* the next "sent" event continues */
+            continue;
+        s->stream_next = (uint8_t)((slot + 1u) % HTTP_MAX_CONNECTIONS);
         size_t cap = room < HTTP_STREAM_CHUNK ? room : HTTP_STREAM_CHUNK;
         size_t n = c->stream_ops->produce(c->stream_ctx, s->stream_buf, cap);
         if (n == 0 || n > cap) {
-            /* End of body. A producer that overran its window is cut off instead of trusted. */
             if (n > cap && s->hal.log)
                 s->hal.log(s->hal.ctx, LOG_TAG(LOG_WEB, LOG_ERROR), "http: page generator overran its window");
             http_finish(s, c);
-            return;
-        }
-        if (s->hal.tcp_write(s->hal.ctx, c->pcb, s->stream_buf, n) != 0) {
+        } else if (s->hal.tcp_write(s->hal.ctx, c->pcb, s->stream_buf, n) != 0) {
             if (s->hal.log)
                 s->hal.log(s->hal.ctx, LOG_TAG(LOG_WEB, LOG_WARN), "http: write failed");
             http_finish(s, c);
-            return;
+        } else {
+            s->hal.tcp_output(s->hal.ctx, c->pcb);
         }
-        s->hal.tcp_output(s->hal.ctx, c->pcb);
+        return true;
     }
+    return false;
 }
 
 bool http_start_stream(struct http_server *s, struct http_conn *c, const char *head, size_t head_len,
@@ -216,16 +221,14 @@ bool http_start_stream(struct http_server *s, struct http_conn *c, const char *h
     c->stream_ctx = ctx;
     if (head_len > 0)
         http_send(s, c, head, head_len);
-    stream_pump(s, c);
     return true;
 }
 
 void http_server_on_sent(struct http_server *s, struct http_conn *c)
 {
-    if (c->pcb == -1)
-        return;
-    c->timeout_ticks = HTTP_RESPONSE_TIMEOUT_TICKS;
-    stream_pump(s, c);
+    (void)s;
+    if (c->pcb != -1)
+        c->timeout_ticks = HTTP_RESPONSE_TIMEOUT_TICKS;
 }
 
 bool http_server_conn_authorized(const struct http_server *s, const struct http_conn *c)

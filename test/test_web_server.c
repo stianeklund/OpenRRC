@@ -203,15 +203,25 @@ static void drain(struct fake *f, int pcb, int limit)
     for (int i = 0; i < limit && c != NULL && !f->closed[pcb]; ++i) {
         f->room[pcb] = f->sndbuf;
         http_server_on_sent(&f->web.http, c);
+        web_server_poll(&f->web);
     }
 }
 
-static struct http_conn *get(struct fake *f, int pcb, const char *request_line, const char *extra_headers)
+static struct http_conn *start_get(struct fake *f, int pcb, const char *request_line, const char *extra_headers)
 {
     struct http_conn *c = web_server_accept(&f->web, pcb);
     char text[512];
     snprintf(text, sizeof text, "GET %s HTTP/1.0\r\n%s\r\n", request_line, extra_headers != NULL ? extra_headers : "");
     feed_text(f, c, text);
+    return c;
+}
+
+/* Most tests check a complete answer; scheduling tests use start_get and drive the loop themselves. */
+static struct http_conn *get(struct fake *f, int pcb, const char *request_line, const char *extra_headers)
+{
+    struct http_conn *c = start_get(f, pcb, request_line, extra_headers);
+    web_server_poll(&f->web);
+    drain(f, pcb, 400);
     return c;
 }
 
@@ -516,10 +526,43 @@ static void test_vendor_rst_and_pid_routes_are_absent(void)
 
 /* ---- streaming ----------------------------------------------------------------------------------- */
 
+static void test_settings_pages_share_one_render_per_poll(void)
+{
+    struct fake *f = alloc_fake(512);
+    struct http_conn *audio = web_server_accept(&f->web, 0);
+    struct http_conn *serial = web_server_accept(&f->web, 1);
+    feed_text(f, audio, "GET /settings.htm?P3 HTTP/1.0\r\n\r\n");
+    feed_text(f, serial, "GET /settings.htm?P2 HTTP/1.0\r\n\r\n");
+    CHECK(audio->stream_ops == NULL && serial->stream_ops == NULL);
+    CHECK_EQ_INT(0, f->out_len[0] + f->out_len[1]);
+
+    web_server_poll(&f->web);
+    CHECK(audio->stream_ops != NULL && serial->stream_ops == NULL);
+    web_server_poll(&f->web);
+    CHECK(audio->stream_ops != NULL && serial->stream_ops != NULL);
+    for (unsigned i = 0; i < 3; ++i) {
+        http_server_on_sent(&f->web.http, audio);
+        http_server_on_sent(&f->web.http, serial);
+    }
+    CHECK_EQ_INT(0, f->out_len[0] + f->out_len[1]);
+    web_server_poll(&f->web);
+    CHECK_EQ_INT(512, f->out_len[0]);
+    CHECK_EQ_INT(0, f->out_len[1]);
+    web_server_poll(&f->web);
+    CHECK_EQ_INT(512, f->out_len[0]);
+    CHECK_EQ_INT(512, f->out_len[1]);
+    drain(f, 0, 100);
+    drain(f, 1, 100);
+    CHECK(f->closed[0] && f->closed[1]);
+    CHECK(strstr(answer(f, 0), "<H3>Audio</H3>") != NULL);
+    CHECK(strstr(answer(f, 1), "<H3>Serial ports</H3>") != NULL);
+    free(f);
+}
+
 static void test_export_bin_streams_in_pieces_and_roundtrips(void)
 {
     struct fake *f = alloc_fake(300);
-    struct http_conn *c = get(f, 0, "/exportBin", NULL);
+    struct http_conn *c = start_get(f, 0, "/exportBin", NULL);
     CHECK(c != NULL && !f->closed[0]);
     CHECK(f->out_len[0] <= 300);
     drain(f, 0, 100);
@@ -539,7 +582,7 @@ static void test_export_html_streams_with_exact_length_and_masks_passwords(void)
     struct fake *f = alloc_fake(512);
     settings_set_string(&f->settings, SETTING_WEBUSR1, "admin");
     settings_set_string(&f->settings, SETTING_WEBPWD1, "hunter2");
-    get(f, 0, "/exportHTML", "Authorization: Basic YWRtaW46aHVudGVyMg==\r\n");   /* admin:hunter2 */
+    start_get(f, 0, "/exportHTML", "Authorization: Basic YWRtaW46aHVudGVyMg==\r\n");   /* admin:hunter2 */
     drain(f, 0, 400);
     CHECK(f->closed[0]);
     const char *a = answer(f, 0);
@@ -560,13 +603,13 @@ static void test_export_html_streams_with_exact_length_and_masks_passwords(void)
 static void test_stream_is_cut_cleanly_when_connection_dies(void)
 {
     struct fake *f = alloc_fake(300);
-    struct http_conn *c = get(f, 0, "/exportBin", NULL);
+    struct http_conn *c = start_get(f, 0, "/exportBin", NULL);
     http_server_on_close(&f->web.http, c);
     CHECK(f->closed[0]);
     CHECK(!f->web.jobs[0].used);
     /* the slot is reusable */
     f->closed[1] = false;
-    get(f, 1, "/exportBin", NULL);
+    start_get(f, 1, "/exportBin", NULL);
     drain(f, 1, 100);
     CHECK(f->closed[1]);
     free(f);
@@ -575,9 +618,10 @@ static void test_stream_is_cut_cleanly_when_connection_dies(void)
 static void test_third_concurrent_stream_waits_for_a_slot(void)
 {
     struct fake *f = alloc_fake(300);
-    get(f, 0, "/exportBin", NULL);
-    get(f, 1, "/exportBin", NULL);
-    get(f, 2, "/exportBin", NULL);
+    start_get(f, 0, "/exportBin", NULL);
+    start_get(f, 1, "/exportBin", NULL);
+    start_get(f, 2, "/exportBin", NULL);
+    CHECK_EQ_INT(2, f->web.waiting_pcb[2]);
     CHECK_EQ_INT(0, (int)f->out_len[2]);            /* both slots busy: waits, no 503 */
     CHECK(!f->closed[2]);
     http_server_periodic_100ms(&f->web.http);
@@ -585,7 +629,7 @@ static void test_third_concurrent_stream_waits_for_a_slot(void)
     drain(f, 0, 100);
     drain(f, 1, 100);
     CHECK(f->closed[0] && f->closed[1]);
-    http_server_periodic_100ms(&f->web.http);       /* a slot is free: the waiting request is answered */
+    web_server_poll(&f->web);                      /* a slot is free: the waiting request is answered */
     drain(f, 2, 100);
     CHECK(strstr(answer(f, 2), "200 OK") != NULL);
     CHECK(f->closed[2]);
@@ -598,10 +642,10 @@ static void test_single_snapshot_slot_queues_parallel_frames(void)
 {
     struct fake *f = alloc_fake(300);
     f->web.env.snapshot_count = 1;
-    get(f, 0, "/exportBin", NULL);
-    get(f, 1, "/banner.htm", NULL);
+    start_get(f, 0, "/exportBin", NULL);
+    start_get(f, 1, "/banner.htm", NULL);
     CHECK_EQ_INT(0, (int)f->out_len[1]);
-    get(f, 2, "/robots.txt", NULL);                 /* needs no slot */
+    start_get(f, 2, "/robots.txt", NULL);                 /* needs no slot */
     CHECK(strstr(answer(f, 2), "200 OK") != NULL);
     drain(f, 0, 100);
     CHECK(f->closed[0]);
@@ -617,8 +661,8 @@ static void test_waiting_request_of_a_closed_connection_is_dropped(void)
 {
     struct fake *f = alloc_fake(300);
     f->web.env.snapshot_count = 1;
-    get(f, 0, "/exportBin", NULL);
-    struct http_conn *c = get(f, 1, "/status.htm", NULL);
+    start_get(f, 0, "/exportBin", NULL);
+    struct http_conn *c = start_get(f, 1, "/status.htm", NULL);
     http_server_on_close(&f->web.http, c);          /* the browser gave up */
     struct http_conn *again = web_server_accept(&f->web, 1);   /* same slot and pcb, request not sent yet */
     CHECK(again == c);
@@ -633,11 +677,11 @@ static void test_waiting_request_of_a_closed_connection_is_dropped(void)
 static void test_static_answers_need_no_snapshot_slot(void)
 {
     struct fake *f = alloc_fake(300);
-    get(f, 0, "/exportBin", NULL);
-    get(f, 1, "/exportBin", NULL);   /* both snapshot slots are in use by streams */
-    get(f, 2, "/robots.txt", NULL);
+    start_get(f, 0, "/exportBin", NULL);
+    start_get(f, 1, "/exportBin", NULL);   /* both snapshot slots are in use by streams */
+    start_get(f, 2, "/robots.txt", NULL);
     CHECK(strstr(answer(f, 2), "200 OK") != NULL);
-    get(f, 3, "/main.css?v=20", NULL);    /* streamed (longer than the send buffer), without a slot */
+    start_get(f, 3, "/main.css?v=20", NULL);    /* streamed (longer than the send buffer), without a slot */
     drain(f, 3, 400);
     CHECK(f->closed[3]);
     CHECK(strstr(answer(f, 3), "200 OK") != NULL);
@@ -650,7 +694,7 @@ static void test_static_answers_need_no_snapshot_slot(void)
 static void test_streamed_restart_page_waits_for_the_last_piece(void)
 {
     struct fake *f = alloc_fake(40);   /* the answer needs several pieces */
-    get(f, 0, "/restart.htm?now", NULL);
+    start_get(f, 0, "/restart.htm?now", NULL);
     CHECK_EQ_INT(0, f->restarts);
     drain(f, 0, 100);
     CHECK(f->closed[0]);
@@ -679,8 +723,8 @@ static void test_waiting_get_does_not_answer_a_post_on_the_same_handle(void)
 {
     struct fake *f = alloc_fake(300);
     f->web.env.snapshot_count = 1;
-    get(f, 0, "/exportBin", NULL);
-    struct http_conn *c = get(f, 1, "/status.htm", NULL);   /* the only slot is busy: waits */
+    start_get(f, 0, "/exportBin", NULL);
+    struct http_conn *c = start_get(f, 1, "/status.htm", NULL);   /* the only slot is busy: waits */
     CHECK_EQ_INT(1, f->web.waiting_pcb[1]);
     http_server_on_close(&f->web.http, c);
     f->closed[1] = false;
@@ -1245,6 +1289,7 @@ static void test_profiles_post_switches_and_names(void)
     CHECK_EQ_INT(2, f->switched);
     CHECK_EQ_STR("Night", f->names[0]);
     CHECK_EQ_INT(1, f->saves);
+    drain(f, 0, 100);
     CHECK(strstr(answer(f, 0), "restart.htm") != NULL);   /* the profileChanged hint */
     free(f);
 }
@@ -1426,6 +1471,7 @@ int main(void)
     RUN(test_restart_asks_first_then_restarts);
     RUN(test_apply_saves_and_restarts_with_reason_9);
     RUN(test_vendor_rst_and_pid_routes_are_absent);
+    RUN(test_settings_pages_share_one_render_per_poll);
     RUN(test_export_bin_streams_in_pieces_and_roundtrips);
     RUN(test_export_html_streams_with_exact_length_and_masks_passwords);
     RUN(test_stream_is_cut_cleanly_when_connection_dies);

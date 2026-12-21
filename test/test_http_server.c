@@ -716,10 +716,13 @@ static void test_stream_pulls_pieces_as_room_appears_then_closes(void)
     CHECK(http_start_stream(&s, c, "HEAD\r\n\r\n", 8, &SF_OPS, &f));
     CHECK(!http_start_stream(&s, c, "", 0, &SF_OPS, &f));     /* one stream per connection */
     CHECK_EQ_INT(0, f.closes);
-    CHECK_EQ_INT(700, (int)f.base.sent_len);                   /* head plus pieces up to the free room */
+    CHECK_EQ_INT(8, (int)f.base.sent_len);                     /* only the header in the callback */
+    CHECK(http_server_poll_stream(&s));
+    CHECK_EQ_INT(700, (int)f.base.sent_len);
     for (int i = 0; i < 20 && f.closes == 0; ++i) {
         f.room = 600;
         http_server_on_sent(&s, c);
+        CHECK(http_server_poll_stream(&s));
     }
     CHECK_EQ_INT(1, f.closes);
     CHECK_EQ_INT(1, f.finished);
@@ -766,8 +769,11 @@ static void test_stream_waits_while_the_send_buffer_is_full(void)
     CHECK_EQ_INT(0, (int)f.produced);
     http_server_on_sent(&s, c);
     CHECK_EQ_INT(0, (int)f.produced);
+    CHECK(!http_server_poll_stream(&s));
     f.room = 50;
     http_server_on_sent(&s, c);
+    CHECK_EQ_INT(0, (int)f.produced);
+    CHECK(http_server_poll_stream(&s));
     CHECK_EQ_INT(50, (int)f.produced);
 }
 

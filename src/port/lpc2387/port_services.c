@@ -65,6 +65,7 @@ static void services_run(void *ctx, enum app_service service)
     case APP_SERVICE_LINK_UP:
     case APP_SERVICE_TELNET_10MS:
     case APP_SERVICE_TCP_100MS:
+    case APP_SERVICE_WEB_POLL:
     case APP_SERVICE_DYNDNS:
         port_tcp_services_run(service);
         break;

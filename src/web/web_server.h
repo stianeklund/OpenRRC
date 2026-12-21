@@ -10,7 +10,7 @@
  * Wi-Fi, profile flash, message log) is reached through `web_env`; nothing here is global.
  *
  * Use: web_server_init(), then feed the transport events to `w->http` with http_server_on_recv /
- * http_server_on_sent / http_server_on_close, and web_server_accept() for new connections. */
+ * http_server_on_sent / http_server_on_close, and web_server_accept() for new connections. Call web_server_poll() once per main-loop pass. */
 #ifndef RRC_NET_WEB_SERVER_H
 #define RRC_NET_WEB_SERVER_H
 
@@ -143,7 +143,7 @@ struct web_server {
     struct web_post post;
     struct web_job jobs[WEB_JOBS];
     bool snapshot_used[WEB_SNAPSHOTS_MAX];   /* slots of env.snapshot_storage held by an answer in flight */
-    /* Per connection slot: pcb of a GET that found every snapshot slot busy and waits for one (-1: none). The
+    /* Per connection slot: pcb of a deferred settings GET or one waiting for a snapshot (-1: none). The
      * request itself stays in the connection's uri. The GET waits because
      * the port has fewer snapshot slots than connections, and the frameset loads its frames in parallel
      * (main + help), so a refusal showed "Service Unavailable" in a frame. */
@@ -154,6 +154,9 @@ struct web_server {
  * staging callbacks; its get_dispatch / post_dispatch / post_byte / route_ctx are replaced. Returns false
  * when a required member is missing. */
 bool web_server_init(struct web_server *w, const struct http_hal *hal, const struct web_env *env);
+
+/* Serve one deferred GET or one streaming piece, outside the network callbacks. */
+void web_server_poll(struct web_server *w);
 
 /* New connection: refreshes the web accounts from the settings first, then http_server_on_accept. */
 struct http_conn *web_server_accept(struct web_server *w, int pcb);

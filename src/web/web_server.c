@@ -102,7 +102,10 @@ void web_server_sync_accounts(struct web_server *w)
 struct http_conn *web_server_accept(struct web_server *w, int pcb)
 {
     web_server_sync_accounts(w);
-    return http_server_on_accept(&w->http, pcb);
+    struct http_conn *c = http_server_on_accept(&w->http, pcb);
+    if (c != NULL)
+        w->waiting_pcb[c - w->http.conns] = -1;
+    return c;
 }
 
 /* ---- snapshot -------------------------------------------------------------------------------------- */
@@ -517,9 +520,8 @@ static void prepare_action(struct web_server *w, struct web_snapshot *snap, stru
     rq->route = WEB_ROUTE_MESSAGE;
 }
 
-static void get_dispatch(void *ctx, int pcb, const char *path, const char *query)
+static void serve_get(struct web_server *w, int pcb, const char *path, const char *query, bool in_callback)
 {
-    struct web_server *w = ctx;
     struct http_conn *c = http_server_find_conn(&w->http, pcb);
     if (c == NULL) {
         return;
@@ -540,8 +542,9 @@ static void get_dispatch(void *ctx, int pcb, const char *path, const char *query
     rq.route = route;
     copy_text(rq.query, sizeof rq.query, query);
 
-    if (route_reads_unit_state(route) && !snapshot_available(w)) {
-        w->waiting_pcb[c - w->http.conns] = pcb;   /* answered by web_periodic once a slot is free */
+    if ((in_callback && route == WEB_ROUTE_SETTINGS) ||
+        (route_reads_unit_state(route) && !snapshot_available(w))) {
+        w->waiting_pcb[c - w->http.conns] = pcb;   /* answered by web_server_poll */
         return;
     }
 
@@ -561,13 +564,17 @@ static void get_dispatch(void *ctx, int pcb, const char *path, const char *query
     respond(w, c, &rq, snap);
 }
 
+static void get_dispatch(void *ctx, int pcb, const char *path, const char *query)
+{
+    serve_get(ctx, pcb, path, query, true);
+}
+
 /* Serves GETs that waited for a snapshot slot, in connection-slot order. A waiting request is dropped when its
  * connection closed meanwhile (pcb changed, or the slot was taken by a new connection that has not sent its
  * request yet, or that sent a POST under a reused handle: its path shares storage with uri); the connection's own
  * 10 s idle timeout bounds the wait. */
-static void web_periodic(void *ctx)
+void web_server_poll(struct web_server *w)
 {
-    struct web_server *w = ctx;
 
     for (size_t i = 0; i < HTTP_MAX_CONNECTIONS; ++i) {
         const int pcb = w->waiting_pcb[i];
@@ -580,15 +587,17 @@ static void web_periodic(void *ctx)
             continue;
         }
         if (!snapshot_available(w))
-            return;
+            break;
         w->waiting_pcb[i] = -1;
         char path[HTTP_URI_MAX + 1];
         copy_text(path, sizeof path, c->uri);
         char *q = strchr(path, '?');
         if (q != NULL)
             *q++ = '\0';
-        get_dispatch(w, pcb, path, q);
+        serve_get(w, pcb, path, q, false);
+        return;
     }
+    (void)http_server_poll_stream(&w->http);
 }
 
 /* ---- POST --------------------------------------------------------------------------------------------- */
@@ -1135,7 +1144,6 @@ bool web_server_init(struct web_server *w, const struct http_hal *hal, const str
     h.get_dispatch = get_dispatch;
     h.post_dispatch = post_dispatch;
     h.post_byte = post_byte;
-    h.periodic_100ms = web_periodic;
     for (size_t i = 0; i < HTTP_MAX_CONNECTIONS; ++i)
         w->waiting_pcb[i] = -1;
 

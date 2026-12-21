@@ -168,7 +168,8 @@ struct http_server {
     size_t post_table_len;
     struct http_conn conns[HTTP_MAX_CONNECTIONS];
     struct http_upload_state upload;
-    uint8_t stream_buf[HTTP_STREAM_CHUNK];     /* one piece at a time: the pump never nests */
+    uint8_t stream_next;                      /* first connection to check in the next stream poll */
+    uint8_t stream_buf[HTTP_STREAM_CHUNK];     /* one piece at a time */
 };
 
 void http_server_init(struct http_server *s, const struct http_hal *hal,
@@ -203,12 +204,13 @@ static inline size_t http_escape_html(const char *text, char *out, size_t cap)
     return html_escape(text, out, cap);
 }
 
-/* Sends `head` (may be empty), then pulls the body from `ops` as the transport accepts it (call
- * http_server_on_sent from the transport's "sent" event). The connection is closed after the last
- * piece. Returns false (nothing sent, `ops->finish` not called) when a stream is already running. */
+/* Sends `head` (may be empty) and queues the body for http_server_poll_stream. The connection is closed
+ * after the last piece. Returns false (nothing sent, `ops->finish` not called) if a stream is already running. */
 bool http_start_stream(struct http_server *s, struct http_conn *c, const char *head, size_t head_len,
                        const struct http_stream_ops *ops, void *ctx);
-/* Transport "sent" event: send more of a running stream. Also restarts the idle timeout. */
+/* Main loop: produce at most one chunk across all connections; true if it ran a producer. */
+bool http_server_poll_stream(struct http_server *s);
+/* Transport "sent" event: restart the idle timeout without running a producer. */
 void http_server_on_sent(struct http_server *s, struct http_conn *c);
 /* Ends the response: closes the connection (the transport still delivers what it has queued). */
 void http_finish(struct http_server *s, struct http_conn *c);
