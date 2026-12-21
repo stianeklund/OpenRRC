@@ -25,7 +25,10 @@ enum {
      * 32 at 8 and 12 kHz, 64 at 16 and 24 kHz (2.7 to 4 ms); an empty queue is asked again after 1 ms. */
     AUDIO_MIXER_RAMP_SHIFT_LOW = 5,
     AUDIO_MIXER_RAMP_SHIFT_HIGH = 6,
-    AUDIO_MIXER_RAMP_HIGH_FROM_KHZ = 16
+    AUDIO_MIXER_RAMP_HIGH_FROM_KHZ = 16,
+    /* audio_mixer_rx.ramp once the ramp has finished, and while none runs: above every ramp length, so a finished ramp
+     * stays finished when the coding rate, and with it the length, changes. */
+    AUDIO_MIXER_RAMP_DONE = 0xff
 };
 
 /* Output of the tone voices for this tick. */
@@ -77,6 +80,7 @@ struct audio_mixer_tx {
 
 struct audio_mixer_rx {
     const uint8_t *data;     /* current frame, NULL = none */
+    uint8_t epoch;           /* rtp_epoch() when `data` was taken: read the frame only while it is unchanged */
     uint16_t len;
     uint16_t pos;            /* byte offset of the next sample in the data area */
     uint16_t index;          /* frames consumed */
@@ -89,7 +93,7 @@ struct audio_mixer_rx {
     bool adpcm_held;
     uint8_t adpcm_second;
     int32_t l, r;            /* decoded pair of this tick */
-    uint8_t ramp;            /* smooth playout: progress in 2^-shift steps, full at 2^shift */
+    uint8_t ramp;            /* smooth playout: progress in 2^-shift steps, AUDIO_MIXER_RAMP_DONE at full */
     uint8_t ramp_source;    /* current RX source (silence, decoded frame or noise fill) */
     uint8_t rx_source;
     uint16_t noise_state;

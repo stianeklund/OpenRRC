@@ -6,6 +6,9 @@
 
 enum { FRAME_STEREO_BIT = 0x01, CODING_MASK = 0x7f };
 
+_Static_assert(AUDIO_MIXER_RAMP_DONE > (1 << AUDIO_MIXER_RAMP_SHIFT_HIGH) && AUDIO_MIXER_RAMP_DONE <= UINT8_MAX,
+               "the done mark is no ramp step and fits audio_mixer_rx.ramp");
+
 static bool room(uint16_t pos, unsigned bytes)
 {
     return (unsigned)RTP_DATA_OFFSET + pos + bytes <= RTP_PKT_MAX;
@@ -283,6 +286,7 @@ static void rx_fetch(struct audio_mixer *m)
     if (f.splice)
         x->ramp_source = RX_SPLICE;   /* a repeated packet, or one after a dropped packet: crossfade from the last output */
     x->data = f.data;
+    x->epoch = rtp_epoch(m->rtp);
     x->len = f.len;
     x->stereo = (f.data[13] & FRAME_STEREO_BIT) != 0;
     coding = f.data[1] & CODING_MASK;
@@ -313,13 +317,16 @@ static void rx_fetch(struct audio_mixer *m)
     }
 }
 
-/* Start each fade from the previous output, even if audio returns before the fade to silence has finished. */
+/* Start each fade from the previous output, even if audio returns before the fade to silence has finished. The length
+ * follows the coding rate, which can change while the source stays the same (silence between two calls). A finished ramp
+ * is marked done, so a longer length does not run it again from its old start sample; a ramp already past a new, shorter
+ * length ends at once instead of going beyond full scale. */
 static void rx_ramp(struct audio_mixer *m, uint8_t source, int32_t prev_l, int32_t prev_r)
 {
     struct audio_mixer_rx *x = &m->rx;
     const unsigned shift = m->coding->rate_khz >= AUDIO_MIXER_RAMP_HIGH_FROM_KHZ ? AUDIO_MIXER_RAMP_SHIFT_HIGH
                                                                                : AUDIO_MIXER_RAMP_SHIFT_LOW;
-    const uint8_t full = (uint8_t)(1u << shift);
+    const int32_t full = (int32_t)(1u << shift);
 
     if (source != x->ramp_source) {
         x->hold_l = prev_l;
@@ -327,11 +334,13 @@ static void rx_ramp(struct audio_mixer *m, uint8_t source, int32_t prev_l, int32
         x->ramp = 0;
         x->ramp_source = source;
     }
-    if (x->ramp >= full)
+    if (x->ramp == AUDIO_MIXER_RAMP_DONE)
         return;
     const int32_t gain = ++x->ramp;
-    if (gain == full)
+    if (gain >= full) {
+        x->ramp = AUDIO_MIXER_RAMP_DONE;
         return;
+    }
     const int32_t tail = full - gain;
     x->l = (x->hold_l >> shift) * tail + (x->l >> shift) * gain;
     x->r = (x->hold_r >> shift) * tail + (x->r >> shift) * gain;
@@ -353,12 +362,29 @@ static int32_t noise_sample(struct audio_mixer_rx *x, unsigned channel)
     return noise * (x->noise_level[channel] >> 6) * 4;
 }
 
+/* rtp_enable and rtp_disable release every queue buffer, also the one the current frame is read from, and the next packet
+ * can be copied into it. Stop reading the frame: the rest of the packet period is silence (with smooth playout, a fade from
+ * the last output), then rx_fetch runs as usual. A held half of an L12 group or ADPCM byte belongs to the dropped frame too:
+ * kept (rx_fetch clears it only with smooth playout), it would play as the first sample of the next stream, for ADPCM decoded
+ * from that packet's header state, and leave every later group out of step. */
+static void rx_drop_frame(struct audio_mixer_rx *x)
+{
+    x->data = NULL;
+    x->rx_source = RX_SILENCE;
+    x->l12_held = false;
+    x->adpcm_held = false;
+}
+
 static void rx_step(struct audio_mixer *m)
 {
     struct audio_mixer_rx *x = &m->rx;
-    const bool audio = x->data != NULL && x->index < x->frames;
+    bool audio = x->data != NULL && x->index < x->frames;
     const int32_t prev_l = x->l, prev_r = x->r;
 
+    if (audio && x->epoch != rtp_epoch(m->rtp)) {
+        rx_drop_frame(x);
+        audio = false;
+    }
     if (audio) {
         switch (audio_dsp_format(x->coding)) {
         case AUDIO_FORMAT_L16:
@@ -388,10 +414,13 @@ static void rx_step(struct audio_mixer *m)
         x->l = 0;
         x->r = 0;
     }
-    if (rtp_smooth_playout(m->rtp))
+    if (rtp_smooth_playout(m->rtp)) {
         rx_ramp(m, x->rx_source, prev_l, prev_r);
-    else
+    } else {
+        /* No ramp runs without smooth playout, so a fade cut short here cannot resume once smooth playout is back. */
         x->ramp_source = RX_SILENCE;
+        x->ramp = AUDIO_MIXER_RAMP_DONE;
+    }
     ++x->index;
     if (x->frames <= x->index)
         rx_fetch(m);
@@ -482,6 +511,7 @@ void audio_mixer_init(struct audio_mixer *m, const struct audio_mixer_hal *hal, 
     m->rx.frames = AUDIO_MIXER_FRAMES_RESET;
     m->rx.coding = AUDIO_MIXER_RX_CODING_RESET;
     m->rx.noise_state = 1;
+    m->rx.ramp = AUDIO_MIXER_RAMP_DONE;   /* no ramp runs at start */
     adpcm_init(&m->tx.enc[0]);
     adpcm_init(&m->tx.enc[1]);
     adpcm_init(&m->rx.dec[0]);

@@ -433,6 +433,183 @@ static void adapt_repeat_crossfades(void)
     CHECK_EQ_INT(0, rtp.adjust);
 }
 
+/* A fade to silence that finished at 8 kHz (32 steps) stays finished when the coding changes to 16 kHz (64 steps) while the
+ * source is still silence, as between two calls: it must not run again from the sample it started at. */
+static void smooth_finished_fade_survives_rate_change(void)
+{
+    uint8_t pay[160];
+    memset(pay, 0xaa, sizeof pay);
+    const int32_t level = (int32_t)audio_alaw_decode(pay[0]) * 65536;
+    unsigned heard = 0;
+
+    setup(100, 20, 8, false, false);
+    rtp_set_smooth_playout(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    put_frame(100, false, 160, pay, sizeof pay, 5);
+    for (unsigned i = 0; i <= 160; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(level, mx.out_l);
+    for (unsigned i = 0; i < 2u << AUDIO_MIXER_RAMP_SHIFT_LOW; ++i)   /* the stream has ended: the fade, then silence */
+        rx_tick(&mx);
+    CHECK_EQ_INT(0, mx.out_l);
+    coding.rate_khz = 16;
+    for (unsigned i = 0; i < 2u << AUDIO_MIXER_RAMP_SHIFT_HIGH; ++i) {
+        rx_tick(&mx);
+        if (mx.out_l != 0)
+            ++heard;
+    }
+    CHECK_EQ_INT(0, heard);
+}
+
+static bool between_silence_and(int32_t level, int32_t v)
+{
+    return level >= 0 ? v >= 0 && v <= level : v <= 0 && v >= level;
+}
+
+/* One loud packet faded in, then the fade to silence after it; each fade starts at the rate `from` and goes on at `to` from
+ * step at + 1. Every output must lie between silence and the packet level (no gain above full scale, no negative tail), and
+ * each fade must be over within the longest ramp. */
+static void ramp_rate_change(uint8_t from, uint8_t to, unsigned at)
+{
+    uint8_t pay[160];
+    memset(pay, 0xaa, sizeof pay);
+    const int32_t level = (int32_t)audio_alaw_decode(pay[0]) * 65536;
+    const unsigned longest = 1u << AUDIO_MIXER_RAMP_SHIFT_HIGH;
+    unsigned outside = 0;
+
+    setup(100, 20, from, false, false);
+    rtp_set_smooth_playout(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    put_frame(100, false, 160, pay, sizeof pay, 5);
+    rx_tick(&mx);
+    for (unsigned i = 1; i <= 160; ++i) {
+        if (i == at + 1)
+            coding.rate_khz = to;
+        rx_tick(&mx);
+        if (!between_silence_and(level, mx.out_l))
+            ++outside;
+        if (i == longest)
+            CHECK_EQ_INT(level, mx.out_l);
+    }
+    coding.rate_khz = from;
+    for (unsigned i = 1; i <= longest; ++i) {
+        if (i == at + 1)
+            coding.rate_khz = to;
+        rx_tick(&mx);
+        if (!between_silence_and(level, mx.out_l))
+            ++outside;
+    }
+    CHECK_EQ_INT(0, mx.out_l);
+    CHECK_EQ_INT(0, outside);
+}
+
+static void smooth_rate_change_mid_ramp_stays_in_range(void)
+{
+    ramp_rate_change(16, 8, 40);   /* already past the new, shorter length: the fade ends at once */
+    ramp_rate_change(8, 16, 20);   /* the fade goes on to the new, longer length */
+}
+
+/* A call without smooth playout abandons a fade that was still running; the next call with smooth playout must not take it
+ * up again from the sample it started at. */
+static void smooth_ramp_abandoned_by_plain_call(void)
+{
+    uint8_t pay[160];
+    memset(pay, 0xaa, sizeof pay);
+    unsigned heard = 0;
+
+    setup(100, 20, 8, false, false);
+    rtp_set_smooth_playout(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    put_frame(100, false, 160, pay, sizeof pay, 5);
+    for (unsigned i = 0; i <= 160 + 8; ++i)   /* the packet, then 8 steps of the fade to silence */
+        rx_tick(&mx);
+    CHECK(mx.out_l != 0);
+    rtp_set_smooth_playout(&rtp, false);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    CHECK(!rtp_smooth_playout(&rtp));
+    rx_tick(&mx);
+    CHECK_EQ_INT(0, mx.out_l);
+    rtp_set_smooth_playout(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    for (unsigned i = 0; i < 1u << AUDIO_MIXER_RAMP_SHIFT_HIGH; ++i) {
+        rx_tick(&mx);
+        if (mx.out_l != 0)
+            ++heard;
+    }
+    CHECK_EQ_INT(0, heard);
+}
+
+/* rtp_enable releases every queue buffer, also the one the mixer is reading, and the next packet is copied into it. With
+ * smooth playout the old packet fades out from its last sample over the rest of its period; none of the new packet's
+ * samples play until its own turn, when it fades in. */
+static void smooth_queue_release_mid_packet_fades_out(void)
+{
+    uint8_t a[160], b[160];
+    memset(a, 0xaa, sizeof a);
+    memset(b, 0x2a, sizeof b);
+    const int32_t level_a = (int32_t)audio_alaw_decode(0xaa) * 65536;
+    const int32_t level_b = (int32_t)audio_alaw_decode(0x2a) * 65536;
+    const unsigned shift = AUDIO_MIXER_RAMP_SHIFT_LOW, ramp = 1u << shift;
+
+    setup(100, 20, 8, false, false);
+    rtp_set_smooth_playout(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    put_frame(100, false, 160, a, sizeof a, 5);
+    for (unsigned i = 0; i <= 80; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(level_a, mx.out_l);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));   /* a new call while packet 5 is half played */
+    put_frame(100, false, 160, b, sizeof b, 1);
+    CHECK(mx.rx.data == rtp.slot[1]->data);              /* the new packet is in the buffer being read */
+    for (unsigned i = 1; i <= 80; ++i) {
+        rx_tick(&mx);
+        CHECK_EQ_INT(i < ramp ? (level_a >> shift) * (int32_t)(ramp - i) : 0, mx.out_l);
+    }
+    rx_tick(&mx);
+    CHECK_EQ_INT(level_b >> shift, mx.out_l);
+}
+
+/* The same without smooth playout, on mono L12 stopped after an odd sample, with the second sample of a group held: the
+ * rest of the period is silence, without the new packet's samples or the held one, and the new packet then plays from its
+ * first sample. */
+static void rx_queue_release_mid_packet_stops_reading(void)
+{
+    enum { FRAMES = 160, PLAYED = 41 };
+    uint8_t a[FRAMES / 2 * 3], b[FRAMES / 2 * 3];
+    int32_t want[FRAMES];
+    unsigned heard = 0, bad = 0;
+
+    for (unsigned i = 0; i < FRAMES; i += 2) {
+        audio_l12_pack(&a[i / 2 * 3], sample_at(i, 3), sample_at(i + 1, 3));
+        want[i] = sample_at(i, 4) & (int32_t)0xfff00000;
+        want[i + 1] = sample_at(i + 1, 4) & (int32_t)0xfff00000;
+        audio_l12_pack(&b[i / 2 * 3], want[i], want[i + 1]);
+    }
+    setup(101, 20, 8, false, true);
+    put_frame(101, false, FRAMES, a, sizeof a, 5);
+    for (unsigned i = 0; i <= PLAYED; ++i)
+        rx_tick(&mx);
+    CHECK(mx.rx.l12_held);
+    rtp_disable(&rtp);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    put_frame(101, false, FRAMES, b, sizeof b, 1);
+    CHECK(mx.rx.data == rtp.slot[1]->data);
+    for (unsigned i = PLAYED; i < FRAMES; ++i) {
+        rx_tick(&mx);
+        if (mx.out_l != 0)
+            ++heard;
+    }
+    CHECK_EQ_INT(0, heard);
+    for (unsigned i = 0; i < FRAMES; ++i) {
+        rx_tick(&mx);
+        if (i == 0)
+            CHECK_EQ_INT(want[0], mx.out_l);
+        if (mx.out_l != want[i])
+            ++bad;
+    }
+    CHECK_EQ_INT(0, bad);
+}
+
 static void rx_frame_count_is_capped(void)
 {
     uint8_t pay[320];
@@ -725,6 +902,11 @@ int main(void)
     RUN(smooth_missing_packet_preserves_audio_timing);
     RUN(noise_fill_decays_and_recovers);
     RUN(adapt_repeat_crossfades);
+    RUN(smooth_finished_fade_survives_rate_change);
+    RUN(smooth_rate_change_mid_ramp_stays_in_range);
+    RUN(smooth_ramp_abandoned_by_plain_call);
+    RUN(smooth_queue_release_mid_packet_fades_out);
+    RUN(rx_queue_release_mid_packet_stops_reading);
     RUN(rx_frame_count_is_capped);
     RUN(rx_stereo_swap);
     RUN(rx_l16_and_l12_mono);
