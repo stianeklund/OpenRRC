@@ -144,6 +144,8 @@ static struct cw_keyer_config base_config(bool control_panel)
     cfg.weight = 30;
     cfg.sidetone_hz = 800;
     cfg.sidetone_db = 20;
+    cfg.sidetone_key_input = true;
+    cfg.sidetone_paddle = true;
     cfg.lf_delay_ms = 10;
     cfg.key_delay_ms = 50;
     cfg.out_mode[0] = CWK_OUT_KEYER;
@@ -941,6 +943,69 @@ static void test_cp_disabled_and_outputs(void)
     CHECK_EQ_INT(0, g.ck.rx_hold);
 }
 
+static void test_cp_sidetone_source_gates(void)
+{
+    /* Key input off, paddle on: IN0 straight key and USB DTR key without local tone; paddle still sounds. */
+    struct fixture f;
+    setup(&f, true);
+    f.ck.cfg.sidetone_key_input = false;
+    f.ck.cfg.sidetone_paddle = true;
+    f.ck.in.straight_key_closed = true;
+    run(&f, 10);
+    f.ck.in.straight_key_closed = false;
+    run(&f, 200);
+    CHECK_EQ_INT(2, f.mock.sent_count);
+    CHECK_EQ_INT(0, f.mock.tone_count);
+    CHECK_EQ_INT(0, f.mock.release_count);
+    struct output_change keys[8];
+    CHECK_EQ_INT(2, key_changes(&f.mock, 0, keys, 8));
+    CHECK(keys[0].level && !keys[1].level);
+
+    f.ck.in.usb_dtr_cw = true;
+    run(&f, 10);
+    f.ck.in.usb_dtr_cw = false;
+    run(&f, 200);
+    CHECK_EQ_INT(4, f.mock.sent_count);
+    CHECK_EQ_INT(0, f.mock.tone_count);
+    CHECK_EQ_INT(0, f.mock.release_count);
+
+    hold(&f, true, false, 1);
+    hold(&f, false, false, 100);
+    CHECK_EQ_INT(6, f.mock.sent_count);
+    CHECK_EQ_INT(1, f.mock.tone_count);
+    CHECK_EQ_INT(1, f.mock.release_count);
+
+    /* Paddle off, key input on: paddle keys without local tone; straight key still sounds. */
+    struct fixture g;
+    setup(&g, true);
+    g.ck.cfg.sidetone_key_input = true;
+    g.ck.cfg.sidetone_paddle = false;
+    hold(&g, true, false, 1);
+    hold(&g, false, false, 200);
+    CHECK_EQ_INT(2, g.mock.sent_count);
+    CHECK_EQ_INT(0, g.mock.tone_count);
+    CHECK_EQ_INT(0, g.mock.release_count);
+    CHECK_EQ_INT(2, key_changes(&g.mock, 0, keys, 8));
+    CHECK(keys[0].level && !keys[1].level);
+
+    g.ck.in.straight_key_closed = true;
+    run(&g, 10);
+    g.ck.in.straight_key_closed = false;
+    run(&g, 200);
+    CHECK_EQ_INT(4, g.mock.sent_count);
+    CHECK_EQ_INT(1, g.mock.tone_count);
+    CHECK_EQ_INT(1, g.mock.release_count);
+
+    /* Morse text player (IP announcement) is not gated by the key-input or paddle switches. */
+    struct fixture h;
+    setup(&h, true);
+    h.ck.cfg.sidetone_key_input = false;
+    h.ck.cfg.sidetone_paddle = false;
+    cw_keyer_play_text(&h.ck, "E");
+    run(&h, 300);
+    CHECK_EQ_INT(1, h.mock.tone_count);
+}
+
 static void test_cp_key_param_follows_setting(void)
 {
     struct fixture f;
@@ -1056,6 +1121,7 @@ int main(void)
     RUN(test_cp_char_space_mode);
     RUN(test_cp_straight_key);
     RUN(test_cp_disabled_and_outputs);
+    RUN(test_cp_sidetone_source_gates);
     RUN(test_cp_key_param_follows_setting);
     RUN(test_text_player);
     RUN(test_text_dash_and_volume);

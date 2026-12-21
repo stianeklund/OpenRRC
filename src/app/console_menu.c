@@ -14,7 +14,9 @@ static const struct console_prompt REG_PROMPTS[] = {{"\nreg [hex] : ", 3}, {"dat
 
 _Static_assert(CONSOLE_STATE_AUDIO_MODE == 0x13 && CONSOLE_STATE_PANEL == 0x16 && CONSOLE_STATE_RTS_CTS == 0x1d &&
                    CONSOLE_STATE_CTRL_FILTER == 0x24 && CONSOLE_STATE_AUDIO_STREAM == 0x25 && CONSOLE_STATE_SMOOTH_PLAYOUT == 0x26 &&
-                   CONSOLE_STATE_CONCEALMENT == 0x27 && CONSOLE_STATE_ADAPTIVE_DELAY == 0x28,
+                   CONSOLE_STATE_CONCEALMENT == 0x27 && CONSOLE_STATE_ADAPTIVE_DELAY == 0x28 &&
+                   CONSOLE_STATE_SIDETONE_KEY_INPUT == 0x29 && CONSOLE_STATE_SIDETONE_PADDLE == 0x2a &&
+                   CONSOLE_STATE_SIDETONE_WINKEYER == 0x2b,
                "page templates hold these slot numbers (generated layout)");
 
 static const char PAGE_ROOT[] =
@@ -129,10 +131,10 @@ static const char PAGE_RADIO[] =
     "  2  keyer ascii\t b  rf gain      " "\x98" "\n"
     "  3  pass details\t c  status       " "\x99" "\n"
     "  4  audio stream " "\xa5" "\t d  read-only    " "\x9a" "\n"
-    "\t e  queries      " "\x9b" "\n"
-    "\t f  errors       " "\x9c" "\n"
-    "\t g  filter       " "\xa4" "\n"
-    "\t 9  all  0  none  s  save\n"
+    " sidetone\t e  queries      " "\x9b" "\n"
+    "  k  key input    " "\xa9" "\t f  errors       " "\x9c" "\n"
+    "  p  paddle       " "\xaa" "\t g  filter       " "\xa4" "\n"
+    "  w  winkeyer     " "\xab" "\t 9  all  0  none  s  save\n"
     "\x80" "\n"
     "\x81" "\n";
 
@@ -279,6 +281,9 @@ static const struct console_item RADIO_ITEMS[] = {
     KEY('2', CONSOLE_ACTION_RADIO_TEST_KEYER_ASCII, true),
     KEY('3', CONSOLE_ACTION_RADIO_TS590_PASS_SHOW, false),
     KEY('4', CONSOLE_ACTION_RADIO_AUDIO_STREAM, false),
+    KEY('k', CONSOLE_ACTION_RADIO_SIDETONE_SOURCE, false),
+    KEY('p', CONSOLE_ACTION_RADIO_SIDETONE_SOURCE, false),
+    KEY('w', CONSOLE_ACTION_RADIO_SIDETONE_SOURCE, false),
     RANGE('a', 'g', CONSOLE_ACTION_RADIO_TS590_PASS_TOGGLE, false),
     KEY('9', CONSOLE_ACTION_RADIO_TS590_PASS_ALL, false),
     KEY('0', CONSOLE_ACTION_RADIO_TS590_PASS_NONE, false),

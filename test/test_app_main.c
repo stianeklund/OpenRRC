@@ -907,6 +907,61 @@ static void sidetone_settings_apply_at_once(void)
     CHECK_EQ_INT(800, app_instance.keyer.cfg.sidetone_hz);
 }
 
+/* OpenRRC per-source sidetone switches apply live on the next 1 ms tick without blocking keying. */
+static void sidetone_sources_gate_each_source_live(void)
+{
+    struct fake f;
+
+    start(&f, true);
+    f.keyer_on = true;
+    (void)app_boot(&app_instance);
+    settings_set_number(&app_instance.settings, SETTING_IN0_MODE, CWK_IN0_STRAIGHT_KEY);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, app_sidetone_sources_get(&app_instance));
+
+    /* Paddle off, key input on: paddle keys without tone; IN0 straight key still plays tone. */
+    app_sidetone_sources_set(&app_instance, OPENRRC_SIDETONE_KEY_INPUT | OPENRRC_SIDETONE_WINKEYER);
+    unsigned starts = f.tone_starts;
+    app_instance.ext.level[EXT_IO_IN2] = 0;          /* paddle tip closed */
+    run_ms(5);
+    CHECK(f.pin_level[RC_PIN_OUT0]);
+    CHECK_EQ_INT(starts, f.tone_starts);
+    app_instance.ext.level[EXT_IO_IN2] = 1;
+    run_ms(300);
+
+    app_instance.ext.level[EXT_IO_IN0] = 0;          /* straight key closed */
+    run_ms(5);
+    CHECK(f.pin_level[RC_PIN_OUT0]);
+    CHECK_EQ_INT(starts + 1, f.tone_starts);
+    app_instance.ext.level[EXT_IO_IN0] = 1;
+    run_ms(300);
+
+    /* Key input off, paddle on: IN0 straight key keys without tone; paddle plays tone again. */
+    app_sidetone_sources_set(&app_instance, OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER);
+    starts = f.tone_starts;
+    app_instance.ext.level[EXT_IO_IN0] = 0;
+    run_ms(5);
+    CHECK(f.pin_level[RC_PIN_OUT0]);
+    CHECK_EQ_INT(starts, f.tone_starts);
+    app_instance.ext.level[EXT_IO_IN0] = 1;
+    run_ms(300);
+
+    app_instance.ext.level[EXT_IO_IN2] = 0;
+    run_ms(5);
+    CHECK(f.pin_level[RC_PIN_OUT0]);
+    CHECK_EQ_INT(starts + 1, f.tone_starts);
+    app_instance.ext.level[EXT_IO_IN2] = 1;
+    run_ms(300);
+
+    /* WinKeyer switch follows live on the next tick. */
+    CHECK(app_instance.winkeyer.config.sidetone_on);
+    app_sidetone_sources_set(&app_instance, OPENRRC_SIDETONE_KEY_INPUT | OPENRRC_SIDETONE_PADDLE);
+    run_ms(1);
+    CHECK(!app_instance.winkeyer.config.sidetone_on);
+    app_sidetone_sources_set(&app_instance, OPENRRC_SIDETONE_WINKEYER);
+    run_ms(1);
+    CHECK(app_instance.winkeyer.config.sidetone_on);
+}
+
 /* Types 8 / 5 / 10 reach the keyer, the K3 speed command sets its remote speed, and a replayed key holds the audio transmit. */
 static void keyer_radio_site_receive_paths(void)
 {
@@ -1850,6 +1905,7 @@ int main(void)
     RUN(keyer_live_settings_follow_without_flushing_the_block);
     RUN(keyer_paddle_keys_the_output_and_sidetone);
     RUN(sidetone_settings_apply_at_once);
+    RUN(sidetone_sources_gate_each_source_live);
     RUN(keyer_radio_site_receive_paths);
     RUN(ext_inputs_follow_the_keyer_enable_byte);
     RUN(fsk_codes_are_keyed_on_the_out_lines);

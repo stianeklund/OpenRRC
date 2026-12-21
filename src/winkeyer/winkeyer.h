@@ -85,6 +85,7 @@ struct winkeyer_config {
     uint8_t dah_ratio_x10;    /* dah length in dits * 10 (30 = 3:1) */
     uint16_t sidetone_hz;     /* 0 = no local sidetone */
     uint8_t sidetone_volume;
+    bool sidetone_on;         /* deviation from v2.95: per-source switch for WinKeyer local sidetone */
     uint8_t key_param;        /* copied into every key event */
     bool debug;               /* console toggle "winkeyer-debug" */
 };
@@ -140,6 +141,7 @@ struct winkeyer {
     uint16_t skip_bytes;       /* admin "load EEPROM" data still to discard */
     uint32_t last_event_ms;    /* latest timestamp of the key events sent (a key-up may be stamped ahead) */
     bool tune;                 /* 0Bh 01h: key held down until 0Bh 00h */
+    bool tune_sidetone;        /* true while the current tune started a local sidetone burst */
     uint32_t tune_refresh_ms;  /* next repeated key-down of the tune */
     uint32_t tune_end_ms;      /* the tune lets go here at the latest */
 };

@@ -9,6 +9,8 @@
  * Payload v3: [2] smooth RTP playout (0 = off, anything else = on). Older records, and no record, give on (the default).
  * Payload v4: [3] RTP loss concealment (0 = off; older records read as off).
  * Payload v5: [4] RTP adaptive delay (0 = off; older records read as off).
+ * Payload v6: [5] local sidetone sources bitmask (enum openrrc_sidetone_source; bit 0 key input, bit 1 paddle, bit 2 WinKeyer).
+ *             Older records, and no record, give all three on (v2.95 behaviour).
  * A newer, longer payload is accepted: the bytes this version knows are read and the rest ignored. */
 #ifndef RRC_SETTINGS_OPENRRC_OPTIONS_H
 #define RRC_SETTINGS_OPENRRC_OPTIONS_H
@@ -21,18 +23,27 @@
 
 enum {
     OPENRRC_OPTIONS_FLASH_ADDR = 0x118000,   /* first sector of the unused gap 0x118000-0x15ffff */
-    OPENRRC_OPTIONS_VERSION = 5,
+    OPENRRC_OPTIONS_VERSION = 6,
     OPENRRC_OPTIONS_HEADER = 6,              /* magic, version, payload length */
-    OPENRRC_OPTIONS_PAYLOAD = 5,             /* payload bytes this version writes */
+    OPENRRC_OPTIONS_PAYLOAD = 6,             /* payload bytes this version writes */
     OPENRRC_OPTIONS_RECORD_MAX = 64          /* longest record read back */
 };
 
+/* Deviation from v2.95, which plays local sidetone from all three sources whenever Sidetone Hz != 0. */
+enum openrrc_sidetone_source {
+    OPENRRC_SIDETONE_KEY_INPUT = 1u << 0,    /* straight key on IN0 (incl. external keyer) and USB DTR as CW */
+    OPENRRC_SIDETONE_PADDLE = 1u << 1,       /* built-in iambic paddle keyer */
+    OPENRRC_SIDETONE_WINKEYER = 1u << 2,     /* built-in WinKeyer (text and Tune) */
+    OPENRRC_SIDETONE_ALL = OPENRRC_SIDETONE_KEY_INPUT | OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER
+};
+
 struct openrrc_options {
-    uint8_t ts590_pass;   /* program mode 20; 0 = unchanged CAT; mode 18 ignores it */
-    bool audio_off;       /* no audio stream: keep-alive frames only, received audio dropped (rtp_env.audio_off) */
-    bool smooth_playout;  /* smooth RTP receive playout, applied on the next call; on by default */
-    bool concealment;     /* fill short RTP gaps with noise instead of silence */
-    bool adaptive_delay;  /* RTP playout delay follows the link (rtp_set_adaptive_delay) */
+    uint8_t ts590_pass;       /* program mode 20; 0 = unchanged CAT; mode 18 ignores it */
+    bool audio_off;           /* no audio stream: keep-alive frames only, received audio dropped (rtp_env.audio_off) */
+    bool smooth_playout;      /* smooth RTP receive playout, applied on the next call; on by default */
+    bool concealment;         /* fill short RTP gaps with noise instead of silence */
+    bool adaptive_delay;      /* RTP playout delay follows the link (rtp_set_adaptive_delay) */
+    uint8_t sidetone_sources; /* deviation from v2.95: enum openrrc_sidetone_source bits; all on by default */
 };
 
 void openrrc_options_defaults(struct openrrc_options *o);

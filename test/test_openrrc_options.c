@@ -56,7 +56,7 @@ static void reset_flash(void)
 
 static void encode_decode_round_trip(void)
 {
-    struct openrrc_options o = {0x2d, true, true, true, true}, back;
+    struct openrrc_options o = {0x2d, true, true, true, true, OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER}, back;
     uint8_t rec[OPENRRC_OPTIONS_RECORD_MAX];
     const size_t n = openrrc_options_encode(&o, rec, sizeof rec);
 
@@ -69,15 +69,28 @@ static void encode_decode_round_trip(void)
     CHECK(back.smooth_playout);
     CHECK(back.concealment);
     CHECK(back.adaptive_delay);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER, back.sidetone_sources);
     CHECK_EQ_INT(0, openrrc_options_encode(&o, rec, n - 1));
+
+    o.sidetone_sources = 0;
+    CHECK_EQ_INT(n, openrrc_options_encode(&o, rec, sizeof rec));
+    CHECK(openrrc_options_decode(&back, rec, n));
+    CHECK_EQ_INT(0, back.sidetone_sources);
+
+    /* High bits outside the known source mask are cleared on encode. */
+    o.sidetone_sources = 0xffu;
+    CHECK_EQ_INT(n, openrrc_options_encode(&o, rec, sizeof rec));
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, rec[OPENRRC_OPTIONS_HEADER + 5]);
+    CHECK(openrrc_options_decode(&back, rec, n));
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, back.sidetone_sources);
 }
 
-/* A record written by the first version (one payload byte): the audio stream stays on. */
+/* A record written by the first version (one payload byte): the audio stream stays on and all sidetone sources stay on. */
 static void decode_accepts_v1_record(void)
 {
     uint8_t rec[16] = {'O', 'R', 'R', 'C', 1, 1, 0x05};
     const uint16_t crc = crc16_xmodem(rec, 7);
-    struct openrrc_options back = {0, true, true, true, true};
+    struct openrrc_options back = {0, true, true, true, true, 0};
 
     rec[7] = (uint8_t)crc;
     rec[8] = (uint8_t)(crc >> 8);
@@ -87,9 +100,28 @@ static void decode_accepts_v1_record(void)
     CHECK(back.smooth_playout);    /* not in a v1 record: the default */
     CHECK(!back.concealment);
     CHECK(!back.adaptive_delay);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, back.sidetone_sources);
 }
 
-/* Smooth playout is on by default; the other options keep the v2.95 behaviour. Erased flash gives the defaults. */
+/* A record written by version 5 (five payload bytes): all sidetone sources stay on. */
+static void decode_accepts_v5_record(void)
+{
+    uint8_t rec[16] = {'O', 'R', 'R', 'C', 5, 5, 0x03, 1, 0, 1, 1};
+    const uint16_t crc = crc16_xmodem(rec, 11);
+    struct openrrc_options back = {0, false, true, false, false, 0};
+
+    rec[11] = (uint8_t)crc;
+    rec[12] = (uint8_t)(crc >> 8);
+    CHECK(openrrc_options_decode(&back, rec, sizeof rec));
+    CHECK_EQ_INT(0x03, back.ts590_pass);
+    CHECK(back.audio_off);
+    CHECK(!back.smooth_playout);
+    CHECK(back.concealment);
+    CHECK(back.adaptive_delay);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, back.sidetone_sources);
+}
+
+/* Smooth playout and all sidetone sources are on by default; the other options keep the v2.95 behaviour. Erased flash gives defaults. */
 static void defaults_turn_smooth_playout_on(void)
 {
     struct openrrc_options o;
@@ -100,60 +132,69 @@ static void defaults_turn_smooth_playout_on(void)
     CHECK(!o.adaptive_delay);
     CHECK(!o.audio_off);
     CHECK_EQ_INT(0, o.ts590_pass);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, o.sidetone_sources);
     reset_flash();
     o.smooth_playout = false;
+    o.sidetone_sources = 0;
     CHECK(!openrrc_options_load(&o, &hal));
     CHECK(o.smooth_playout);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, o.sidetone_sources);
 }
 
 static void decode_rejects_damage(void)
 {
-    struct openrrc_options o = {0x01, false, false, false, false}, back;
+    struct openrrc_options o = {0x01, false, false, false, false, 0}, back;
     uint8_t rec[OPENRRC_OPTIONS_RECORD_MAX];
     const size_t n = openrrc_options_encode(&o, rec, sizeof rec);
 
     rec[6] ^= 0x02;                 /* payload changed, CRC not */
     CHECK(!openrrc_options_decode(&back, rec, n));
     CHECK_EQ_INT(0, back.ts590_pass);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, back.sidetone_sources);
     rec[6] ^= 0x02;
     rec[0] = 'X';
     CHECK(!openrrc_options_decode(&back, rec, n));
     memset(rec, 0xff, sizeof rec);  /* erased flash */
     CHECK(!openrrc_options_decode(&back, rec, sizeof rec));
     CHECK_EQ_INT(0, back.ts590_pass);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, back.sidetone_sources);
 }
 
 /* v2 has no smooth playout byte, even if the payload is longer than expected. Later versions keep known fields. */
 static void decode_accepts_longer_payload(void)
 {
-    uint8_t rec[16] = {'O', 'R', 'R', 'C', 2, 6, 0x05, 0xaa, 0x00, 0xcc, 0xdd, 0xee};   /* smooth playout stored off */
+    uint8_t rec[16] = {'O', 'R', 'R', 'C', 2, 7, 0x05, 0xaa, 0x00, 0xcc, 0xdd, 0xee, 0xff};   /* smooth playout stored off */
     struct openrrc_options back;
 
-    for (uint8_t version = 2; version <= 6; ++version) {
+    for (uint8_t version = 2; version <= 7; ++version) {
         rec[4] = version;
-        const uint16_t crc = crc16_xmodem(rec, 12);
-        rec[12] = (uint8_t)crc;
-        rec[13] = (uint8_t)(crc >> 8);
+        const uint16_t crc = crc16_xmodem(rec, 13);
+        rec[13] = (uint8_t)crc;
+        rec[14] = (uint8_t)(crc >> 8);
         CHECK(openrrc_options_decode(&back, rec, sizeof rec));
         CHECK_EQ_INT(0x05, back.ts590_pass);
         CHECK(back.audio_off);
         CHECK_EQ_INT(version < 3, back.smooth_playout);   /* v2 has no such byte: the default (on) */
         CHECK_EQ_INT(version >= 4, back.concealment);
         CHECK_EQ_INT(version >= 5, back.adaptive_delay);
+        CHECK_EQ_INT(version >= 6 ? (0xee & OPENRRC_SIDETONE_ALL) : OPENRRC_SIDETONE_ALL, back.sidetone_sources);
     }
 }
 
 static void flash_save_and_load(void)
 {
-    struct openrrc_options o = {0x3f, false, false, false, false}, back = {0x11, false, false, false, false};
+    struct openrrc_options o = {0x3f, false, false, false, false, OPENRRC_SIDETONE_KEY_INPUT},
+                           back = {0x11, false, false, false, false, 0};
 
     reset_flash();
     CHECK(!openrrc_options_load(&back, &hal));       /* blank flash: defaults */
     CHECK_EQ_INT(0, back.ts590_pass);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, back.sidetone_sources);
     CHECK(openrrc_options_save(&o, &hal));
     CHECK_EQ_INT(2, protect_calls);                  /* lifted and restored */
     CHECK(openrrc_options_load(&back, &hal));
     CHECK_EQ_INT(0x3f, back.ts590_pass);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_KEY_INPUT, back.sidetone_sources);
     o.ts590_pass = 0x04;                             /* a second save erases first */
     CHECK(openrrc_options_save(&o, &hal));
     CHECK(openrrc_options_load(&back, &hal));
@@ -168,19 +209,21 @@ static void flash_save_and_load(void)
 
 static void read_only_flash_reports_failure(void)
 {
-    struct openrrc_options o = {0x01, false, false, false, false}, back;
+    struct openrrc_options o = {0x01, false, false, false, false, 0}, back;
 
     reset_flash();
     read_only = true;
     CHECK(!openrrc_options_save(&o, &hal));
     CHECK(!openrrc_options_load(&back, &hal));
     CHECK_EQ_INT(0, back.ts590_pass);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, back.sidetone_sources);
 }
 
 int main(void)
 {
     RUN(encode_decode_round_trip);
     RUN(decode_accepts_v1_record);
+    RUN(decode_accepts_v5_record);
     RUN(defaults_turn_smooth_playout_on);
     RUN(decode_rejects_damage);
     RUN(decode_accepts_longer_payload);

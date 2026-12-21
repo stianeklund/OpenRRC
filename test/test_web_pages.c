@@ -955,7 +955,7 @@ static void test_settings_pages_stay_small(void)
     /* Bytes, the larger of the two roles rounded up to 256 (2026-12-21). Audio and Serial ports are the largest: 9 and 8 pieces. */
     static const unsigned LIMIT[WEB_PAGE_COUNT] = {
         [WEB_PAGE_NETWORK] = 4864, [WEB_PAGE_RADIO] = 3072, [WEB_PAGE_SERIAL] = 8192, [WEB_PAGE_AUDIO] = 8704,
-        [WEB_PAGE_DDNS] = 3584, [WEB_PAGE_KEYER] = 2816, [WEB_PAGE_IO] = 2816, [WEB_PAGE_LOGINS] = 1792, [WEB_PAGE_WIFI] = 4096,
+        [WEB_PAGE_DDNS] = 3584, [WEB_PAGE_KEYER] = 4096, [WEB_PAGE_IO] = 2816, [WEB_PAGE_LOGINS] = 1792, [WEB_PAGE_WIFI] = 4096,
     };
     for (unsigned role = 0; role < 2; ++role) {
         struct web_snapshot *snap = make_snapshot(role != 0);
@@ -965,6 +965,7 @@ static void test_settings_pages_stay_small(void)
         snap->device_role_writable = true;
         snap->audio_off = 0;
         snap->rx_playout = WEB_RX_SMOOTH;
+        snap->sidetone_sources = WEB_ST_KEY_INPUT | WEB_ST_PADDLE | WEB_ST_WINKEYER;
         snap->auth = HTTP_AUTH_PRIMARY;
         for (unsigned p = 0; p < WEB_PAGE_COUNT; ++p) {
             char query[4];

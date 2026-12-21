@@ -1200,6 +1200,16 @@ static int run(void *ctx, enum console_action action, uint8_t key, const char ar
         app_audio_off_set(a, !app_audio_off_get(a));
         emitf(c, "audio stream  %s  (s saves)\n", app_audio_off_get(a) ? "off" : "on");
         break;
+    case CONSOLE_ACTION_RADIO_SIDETONE_SOURCE: {
+        const uint8_t bit = key == 'k' ? OPENRRC_SIDETONE_KEY_INPUT
+                          : key == 'p' ? OPENRRC_SIDETONE_PADDLE
+                                       : OPENRRC_SIDETONE_WINKEYER;
+        const char *name = key == 'k' ? "key input" : key == 'p' ? "paddle" : "winkeyer";
+        const uint8_t v = (uint8_t)(app_sidetone_sources_get(a) ^ bit);
+        app_sidetone_sources_set(a, v);
+        emitf(c, "sidetone %s  %s  (s saves)\n", name, (v & bit) != 0 ? "on" : "off");
+        break;
+    }
     case CONSOLE_ACTION_RADIO_TS590_PASS_SHOW: ts590_pass_show(c); break;
     case CONSOLE_ACTION_RADIO_TS590_PASS_TOGGLE: case CONSOLE_ACTION_RADIO_TS590_PASS_ALL:
     case CONSOLE_ACTION_RADIO_TS590_PASS_NONE: case CONSOLE_ACTION_RADIO_TS590_PASS_SAVE:
@@ -1320,6 +1330,9 @@ static void hal_state(void *ctx, uint8_t slot, char *out)
             break;
         case CONSOLE_STATE_PANEL: on = c->panel_radio_pin; break;
         case CONSOLE_STATE_AUDIO_STREAM: on = !app_audio_off_get(a); break;
+        case CONSOLE_STATE_SIDETONE_KEY_INPUT: on = (app_sidetone_sources_get(a) & OPENRRC_SIDETONE_KEY_INPUT) != 0; break;
+        case CONSOLE_STATE_SIDETONE_PADDLE: on = (app_sidetone_sources_get(a) & OPENRRC_SIDETONE_PADDLE) != 0; break;
+        case CONSOLE_STATE_SIDETONE_WINKEYER: on = (app_sidetone_sources_get(a) & OPENRRC_SIDETONE_WINKEYER) != 0; break;
         case CONSOLE_STATE_RTS_CTS: on = settings_get_number(&a->settings, SETTING_UART0_RTS_CTS) != 0; break;
         default: break;
         }

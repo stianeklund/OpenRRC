@@ -1237,6 +1237,43 @@ static void test_radio_audio_stream_key(void)
     CHECK(!r.app.rtp_env.audio_off);
 }
 
+/* OpenRRC option: per-source local sidetone switches on radio menu keys k, p, w; s saves them. */
+static void test_radio_sidetone_source_keys(void)
+{
+    struct rig r;
+    struct openrrc_options stored;
+
+    rig_init(&r);
+    chip_reset();
+    spi_flash_construct(&r.app.flash, &chip_hal);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, app_sidetone_sources_get(&r.app));
+    type(&r, "r");
+    CHECK(strstr(r.out, "  k  key input    on ") != NULL);
+    CHECK(strstr(r.out, "  p  paddle       on ") != NULL);
+    CHECK(strstr(r.out, "  w  winkeyer     on ") != NULL);
+    clear_out(&r);
+    type(&r, "k");
+    CHECK_EQ_INT(OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER, app_sidetone_sources_get(&r.app));
+    CHECK(strstr(r.out, "sidetone key input  off  (s saves)") != NULL);
+    clear_out(&r);
+    type(&r, "p");
+    CHECK_EQ_INT(OPENRRC_SIDETONE_WINKEYER, app_sidetone_sources_get(&r.app));
+    CHECK(strstr(r.out, "sidetone paddle  off  (s saves)") != NULL);
+    clear_out(&r);
+    type(&r, "w");
+    CHECK_EQ_INT(0, app_sidetone_sources_get(&r.app));
+    CHECK(strstr(r.out, "sidetone winkeyer  off  (s saves)") != NULL);
+    clear_out(&r);
+    type(&r, "?");
+    CHECK(strstr(r.out, "  k  key input    off") != NULL);
+    CHECK(strstr(r.out, "  p  paddle       off") != NULL);
+    CHECK(strstr(r.out, "  w  winkeyer     off") != NULL);
+    type(&r, "p");
+    type(&r, "s");
+    CHECK(app_options_read_stored(&r.app, &stored));
+    CHECK_EQ_INT(OPENRRC_SIDETONE_PADDLE, stored.sidetone_sources);
+}
+
 static void test_audio_smooth_playout_option(void)
 {
     struct rig r;
@@ -1473,6 +1510,7 @@ int main(void)
 {
     RUN(test_radio_ts590_pass_through_keys);
     RUN(test_radio_audio_stream_key);
+    RUN(test_radio_sidetone_source_keys);
     RUN(test_audio_smooth_playout_option);
     RUN(test_hwtest_output_mapping);
     RUN(test_banner_uses_crlf);

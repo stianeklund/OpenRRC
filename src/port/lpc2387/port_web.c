@@ -358,6 +358,21 @@ static bool audio_off_set(void *ctx, bool off)
     return !app->flash.read_only && app_options_save(app);
 }
 
+/* OpenRRC options: per-source local sidetone switches (Keyer page), the same bits the console radio menu sets with k, p, w. */
+_Static_assert((int)WEB_ST_KEY_INPUT == (int)OPENRRC_SIDETONE_KEY_INPUT &&
+                   (int)WEB_ST_PADDLE == (int)OPENRRC_SIDETONE_PADDLE &&
+                   (int)WEB_ST_WINKEYER == (int)OPENRRC_SIDETONE_WINKEYER,
+               "web and app use the same sidetone source bits");
+static uint8_t sidetone_sources_get(void *ctx) { return app_sidetone_sources_get(self(ctx)->app); }
+
+static bool sidetone_sources_set(void *ctx, uint8_t bits)
+{
+    struct app *app = self(ctx)->app;
+
+    app_sidetone_sources_set(app, bits);
+    return !app->flash.read_only && app_options_save(app);
+}
+
 static void import_common_checkpoint(void *ctx, const struct settings *s)
 {
     (void)settings_platform_store_save_common(ctx, s);
@@ -418,4 +433,6 @@ void port_web_env_fill(struct web_env *env, struct port_web_ctx *ctx)
     env->audio_off_set = audio_off_set;
     env->rx_playout_get = rx_playout_get;
     env->rx_playout_set = rx_playout_set;
+    env->sidetone_sources_get = sidetone_sources_get;
+    env->sidetone_sources_set = sidetone_sources_set;
 }

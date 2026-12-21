@@ -512,6 +512,16 @@ void app_audio_off_set(struct app *a, bool off)
     a->rtp_env.audio_off = off;
 }
 
+uint8_t app_sidetone_sources_get(const struct app *a)
+{
+    return (uint8_t)(a->options.sidetone_sources & OPENRRC_SIDETONE_ALL);
+}
+
+void app_sidetone_sources_set(struct app *a, uint8_t bits)
+{
+    a->options.sidetone_sources = (uint8_t)(bits & OPENRRC_SIDETONE_ALL);
+}
+
 bool app_options_save(struct app *a)
 {
     struct settings_flash_hal flash;
@@ -717,6 +727,7 @@ static void boot_options(struct app *a)
     settings_spi_flash_hal(&flash, &a->flash);
     (void)openrrc_options_load(&a->options, &flash);
     a->options.ts590_pass &= MODES_D_TS590_OPTION_MASK;
+    a->options.sidetone_sources &= OPENRRC_SIDETONE_ALL;
     a->radio.env.ts590_pass = a->options.ts590_pass;
     a->rtp_env.audio_off = a->options.audio_off;
     if (a->options.audio_off)

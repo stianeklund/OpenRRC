@@ -228,6 +228,10 @@ void app_ts590_pass_set(struct app *a, uint8_t bits);
  * bits, the setter does not write flash. */
 bool app_audio_off_get(const struct app *a);
 void app_audio_off_set(struct app *a, bool off);
+/* OpenRRC option (deviation from v2.95), control unit: per-source local sidetone bits (enum openrrc_sidetone_source).
+ * Mask unknown bits; takes effect on the next 1 ms keyer tick without writing flash. */
+uint8_t app_sidetone_sources_get(const struct app *a);
+void app_sidetone_sources_set(struct app *a, uint8_t bits);
 bool app_options_save(struct app *a);
 /* Hands the RTP receive options (smooth playout, loss concealment, adaptive delay) to the RTP module; they take effect on the next call.
  * Boot calls it after reading the options record. */

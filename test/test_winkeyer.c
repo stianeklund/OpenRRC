@@ -98,6 +98,7 @@ static void setup(struct fixture *f)
         .dah_ratio_x10 = WINKEYER_DEFAULT_DAH_RATIO_X10,
         .sidetone_hz = WINKEYER_DEFAULT_SIDETONE_HZ,
         .sidetone_volume = WINKEYER_DEFAULT_SIDETONE_VOLUME,
+        .sidetone_on = true,
         .key_param = WINKEYER_DEFAULT_KEY_PARAM,
     };
     const struct winkeyer_hal hal = {
@@ -2059,6 +2060,41 @@ static void key_immediate_without_sidetone(void)
     CHECK_EQ_INT(0, f.mock.tone_count);
 }
 
+/* With the sidetone switch off (pitch still non-zero), text and tune key normally without local sidetone. */
+static void sidetone_source_gate(void)
+{
+    struct fixture f;
+
+    setup(&f);
+    f.wk.config.sidetone_on = false;
+    rx_text(&f, "E");
+    ticks(&f, 300);
+    CHECK_EQ_INT(2, f.mock.event_count);
+    CHECK(f.mock.events[0].key_down && !f.mock.events[1].key_down);
+    CHECK_EQ_INT(0, f.mock.tone_count);
+
+    RX(&f, 0x0B, 0x01);
+    CHECK(f.wk.tune);
+    CHECK_EQ_INT(3, f.mock.event_count);
+    CHECK(f.mock.events[2].key_down);
+    CHECK_EQ_INT(0, f.mock.tone_count);
+    RX(&f, 0x0B, 0x00);
+    CHECK(!f.wk.tune);
+    CHECK_EQ_INT(4, f.mock.event_count);
+    CHECK(!f.mock.events[3].key_down);
+    CHECK_EQ_INT(0, f.mock.tone_stops);
+
+    /* With the switch back on, both text and tune play local sidetone again. */
+    f.wk.config.sidetone_on = true;
+    rx_text(&f, "E");
+    ticks(&f, 300);
+    CHECK_EQ_INT(1, f.mock.tone_count);
+    RX(&f, 0x0B, 0x01);
+    CHECK_EQ_INT(2, f.mock.tone_count);
+    RX(&f, 0x0B, 0x00);
+    CHECK_EQ_INT(1, f.mock.tone_stops);
+}
+
 /* A tune started during an element is stamped after that element's key-up, which went out ahead. */
 static void key_immediate_waits_for_the_element_in_progress(void)
 {
@@ -2215,6 +2251,7 @@ int main(void)
     RUN(load_defaults_ignores_the_last_value);
     RUN(key_immediate_tunes);
     RUN(key_immediate_without_sidetone);
+    RUN(sidetone_source_gate);
     RUN(key_immediate_waits_for_the_element_in_progress);
     RUN(key_immediate_ends_on_every_exit);
     RUN(host_open_and_close_reset_the_keying);

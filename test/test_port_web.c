@@ -494,6 +494,34 @@ static void test_web_text_and_assets_are_wired(void)
     free(r);
 }
 
+static void test_sidetone_sources_save_only_openrrc_options(void)
+{
+    struct rig *r = make_rig_with_store(true);
+    struct web_env env;
+    struct openrrc_options stored;
+
+    openrrc_options_defaults(&r->app.options);
+    r->app.flash.hal = (struct spi_flash_hal){0};
+    spi_flash_construct(&r->app.flash, &chip_hal);
+    port_web_env_fill(&env, &r->ctx);
+    CHECK(env.sidetone_sources_get != NULL && env.sidetone_sources_set != NULL);
+    CHECK_EQ_INT(OPENRRC_SIDETONE_ALL, env.sidetone_sources_get(env.ctx));
+
+    CHECK(env.sidetone_sources_set(env.ctx, WEB_ST_PADDLE | WEB_ST_WINKEYER));
+    CHECK_EQ_INT(0, r->saves);                           /* vendor settings untouched */
+    CHECK_EQ_INT(OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER, env.sidetone_sources_get(env.ctx));
+    CHECK(app_options_read_stored(&r->app, &stored));
+    CHECK_EQ_INT(OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER, stored.sidetone_sources);
+
+    /* Read-only flash: returns false, running state still changes, stored record stays intact. */
+    spi_flash_set_read_only(&r->app.flash, true);
+    CHECK(!env.sidetone_sources_set(env.ctx, WEB_ST_KEY_INPUT));
+    CHECK_EQ_INT(OPENRRC_SIDETONE_KEY_INPUT, env.sidetone_sources_get(env.ctx));
+    CHECK(app_options_read_stored(&r->app, &stored));
+    CHECK_EQ_INT(OPENRRC_SIDETONE_PADDLE | OPENRRC_SIDETONE_WINKEYER, stored.sidetone_sources);
+    free(r);
+}
+
 int main(void)
 {
     RUN(test_env_has_the_required_members);
@@ -507,5 +535,6 @@ int main(void)
     RUN(test_status_shows_ping_watchdog_and_dns_text);
     RUN(test_profiles_names_and_actions_go_through_the_store);
     RUN(test_web_text_and_assets_are_wired);
+    RUN(test_sidetone_sources_save_only_openrrc_options);
     return test_report("port_web");
 }

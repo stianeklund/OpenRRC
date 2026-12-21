@@ -368,7 +368,9 @@ static void tune_start(struct winkeyer *wk)
     wk->tune_refresh_ms = wk->now_ms + TUNE_REFRESH_MS;
     wk->tune_end_ms = wk->now_ms + TUNE_MAX_MS;
     wk->ptt_on = true;
-    if (wk->config.sidetone_hz != 0) {
+    /* Deviation from v2.95: WinKeyer local sidetone is also gated by sidetone_on (OpenRRC option). */
+    wk->tune_sidetone = wk->config.sidetone_hz != 0 && wk->config.sidetone_on;
+    if (wk->tune_sidetone) {
         wk->hal.sidetone(wk->hal.ctx, wk->config.sidetone_hz, wk->config.sidetone_volume, (uint16_t)TUNE_MAX_MS);
     }
     send_key_event(wk, tune_stamp(wk), true, tune_dit(wk));
@@ -381,9 +383,10 @@ static void tune_stop(struct winkeyer *wk)
         return;
     }
     wk->tune = false;
-    if (wk->hal.sidetone_stop != NULL) {
+    if (wk->tune_sidetone && wk->hal.sidetone_stop != NULL) {
         wk->hal.sidetone_stop(wk->hal.ctx);
     }
+    wk->tune_sidetone = false;
     const uint32_t at = tune_stamp(wk);
     send_key_event(wk, at, false, tune_dit(wk));
     hold_ptt(wk, at, tune_dit(wk));
@@ -1116,7 +1119,8 @@ static void send_element(struct winkeyer *wk, const struct timing *t)
 
     report_busy(wk);
     wk->countdown_ms = (uint16_t)(on + off);
-    if (wk->config.sidetone_hz != 0) {
+    /* Deviation from v2.95: WinKeyer local sidetone is also gated by sidetone_on (OpenRRC option). */
+    if (wk->config.sidetone_hz != 0 && wk->config.sidetone_on) {
         wk->hal.sidetone(wk->hal.ctx, wk->config.sidetone_hz, wk->config.sidetone_volume, (uint16_t)on);
     }
     send_key_event(wk, wk->now_ms, true, t->dit);

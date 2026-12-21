@@ -987,7 +987,32 @@ static unsigned put_section(struct html_sink *out, const struct web_snapshot *sn
     if (sec->ddns_servers && !snap->is_panel) {
         rows += ddns_name_rows(out, snap);
     }
+    /* Deviation from v2.95: per-source local sidetone checkboxes (OpenRRC options) sit inside the Sidetone table with no
+     * name= attribute so the main Submit button does not send them to /settings. Changes post to /sidetone-sources. */
+    const bool sidetone_opts = sec->page == WEB_PAGE_KEYER && sec->count > 0 && sec->ids[0] == SETTING_SIDE_TONE_HZ &&
+                               snap->is_panel && snap->sidetone_sources != WEB_SIDETONE_SOURCES_NONE;
+    if (sidetone_opts) {
+        static const struct {
+            uint8_t bit;
+            const char *label;
+        } ST[] = {
+            {WEB_ST_KEY_INPUT, "Key input (straight key, external keyer, USB DTR)"},
+            {WEB_ST_PADDLE, "Paddle"},
+            {WEB_ST_WINKEYER, "WinKeyer"},
+        };
+        html_sink_put(out, "<tr><td>Local sidetone for</td><td>");
+        for (size_t i = 0; i < sizeof ST / sizeof ST[0]; ++i) {
+            html_sink_printf(out, "<label><input type=\"checkbox\" data-st=\"%u\"%s> %s</label>%s",
+                             (unsigned)ST[i].bit, (snap->sidetone_sources & ST[i].bit) != 0 ? " checked" : "",
+                             ST[i].label, i + 1 < sizeof ST / sizeof ST[0] ? "<br>" : " <span id=\"st-r\" role=\"status\"></span>");
+        }
+        html_sink_put(out, "</td></tr>");
+    }
     html_sink_put(out, "</table>");
+    if (sidetone_opts) {
+        html_sink_put(out, "<p class=\"sub\">Changes to the local sidetone sources apply at once and are saved on their own. "
+                           "Set Sidetone Hz to 0 to turn off all local sidetone.</p>");
+    }
     put_note(out, snap, (enum web_note)sec->note);
     if (sec->fold) {
         html_sink_put(out, "</details>");
@@ -1053,6 +1078,23 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
     }
     if (snap->settings_dirty) {
         html_sink_put(out, "<form method=\"GET\" action=\"apply.htm\"><input type=\"submit\" value=\"Apply changes\"></form>");
+    }
+    if (page == WEB_PAGE_KEYER && snap->is_panel && snap->sidetone_sources != WEB_SIDETONE_SOURCES_NONE) {
+        html_sink_put(out, "<script>{\n");
+        html_sink_put(out, ACTION_JS);
+        html_sink_put(out, "const bs = [...document.querySelectorAll('input[data-st]')], r = document.getElementById('st-r');\n"
+                           "const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
+                           "const save = async () => {\n"
+                           "  const v = bs.reduce((a, b) => b.checked ? a | +b.dataset.st : a, 0);\n"
+                           "  try {\n"
+                           "    const s = (await act('/sidetone-sources', 'sidetone-sources', 'st=' + [1, 2, 4].map((k) => v & k ? 1 : 0).join(''))).status;\n"
+                           "    if (s === 200) say('Saved.');\n"
+                           "    else if (s === 202) say('Applied, but not saved: it is lost at the next restart.');\n"
+                           "    else say('Error: not applied. Log in again and retry.', true);\n"
+                           "  } catch (_) { say('Error: connection lost.', true); }\n"
+                           "};\n"
+                           "for (const b of bs) b.onchange = save;\n"
+                           "}</script>\n");
     }
     if (page == WEB_PAGE_NETWORK) {
         html_sink_put(out, "</body>\r\n");

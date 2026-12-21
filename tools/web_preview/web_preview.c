@@ -131,6 +131,7 @@ int main(int argc, char **argv)
     snap->auth = HTTP_AUTH_PRIMARY;
     snap->audio_off = audio ? 0 : WEB_AUDIO_OFF_NONE;
     snap->rx_playout = audio ? WEB_RX_SMOOTH : WEB_RX_PLAYOUT_NONE;
+    snap->sidetone_sources = WEB_ST_KEY_INPUT | WEB_ST_PADDLE | WEB_ST_WINKEYER;
     web_snapshot_link_strings(snap);
     if (demo) fill_demo(snap);
     tparams.is_panel = panel;

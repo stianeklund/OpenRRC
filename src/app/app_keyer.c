@@ -24,7 +24,8 @@ enum { KEYER_TONE_VOICE = 0 };   /* the keyer's sidetone and Morse player use to
 /* The 12 bytes as linked (.data): in force until app_keyer_apply_settings copies the settings block. */
 static const struct cw_keyer_config KEYER_DATA_DEFAULTS = {
     .enable = false, .speed_wpm = 0, .iambic = CWK_IAMBIC_MODE_A, .paddle_reverse = false, .weight = 30,
-    .sidetone_hz = 800, .sidetone_db = 20, .lf_delay_ms = 0, .key_delay_ms = 50,
+    .sidetone_hz = 800, .sidetone_db = 20, .sidetone_key_input = true, .sidetone_paddle = true,
+    .lf_delay_ms = 0, .key_delay_ms = 50,
 };
 
 static void cwk_send_ack(void *c, const uint8_t *msg, size_t len)
@@ -89,6 +90,9 @@ static void keyer_refresh_live_settings(struct app *a)
     cfg->ip_morse = num8(a, SETTING_IP_IDENTIFICATION) != 0;
     cfg->audio_tone_db = num8(a, SETTING_AUDIO_TONE_DB);
     cfg->debug_level = a->debug_level;
+    /* Deviation from v2.95: per-source local sidetone switches (OpenRRC options), applied live. */
+    cfg->sidetone_key_input = (a->options.sidetone_sources & OPENRRC_SIDETONE_KEY_INPUT) != 0;
+    cfg->sidetone_paddle = (a->options.sidetone_sources & OPENRRC_SIDETONE_PADDLE) != 0;
     /* Deviation from v2.95, which reads the sidetone with the rest of the keyer block at boot only: once the boot has
      * applied the block, a new sidetone pitch or level takes effect at the next element, without a restart. Setting the
      * pitch to 0 stops the local sidetone, and with it the blanking of the radio's audio while sending. */
@@ -160,6 +164,8 @@ static void winkeyer_refresh_config(struct app *a)
     cfg->dah_ratio_x10 = kc->weight;
     cfg->sidetone_hz = kc->sidetone_hz;
     cfg->sidetone_volume = kc->sidetone_db;
+    /* Deviation from v2.95: WinKeyer local sidetone switch (OpenRRC options), applied live. */
+    cfg->sidetone_on = (a->options.sidetone_sources & OPENRRC_SIDETONE_WINKEYER) != 0;
     cfg->key_param = (uint8_t)kc->key_delay_ms;
     cfg->debug = a->winkeyer_debug;
 }
@@ -246,7 +252,7 @@ void app_keyer_bind(struct app *a)
 {
     winkeyer_init(&a->winkeyer, &(const struct winkeyer_config){.dah_ratio_x10 = WINKEYER_DEFAULT_DAH_RATIO_X10,
         .sidetone_hz = WINKEYER_DEFAULT_SIDETONE_HZ, .sidetone_volume = WINKEYER_DEFAULT_SIDETONE_VOLUME,
-        .key_param = WINKEYER_DEFAULT_KEY_PARAM}, &(const struct winkeyer_hal){.ctx = a, .serial_write = wk_serial_write,
+        .sidetone_on = true, .key_param = WINKEYER_DEFAULT_KEY_PARAM}, &(const struct winkeyer_hal){.ctx = a, .serial_write = wk_serial_write,
         .port_is_winkeyer = wk_port_is_winkeyer, .speed_wpm = wk_speed, .call_active = wk_call_active,
         .key_event = wk_key_event, .sidetone = wk_sidetone, .sidetone_stop = wk_sidetone_stop,
         .print = wk_print});

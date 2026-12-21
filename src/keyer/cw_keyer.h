@@ -101,6 +101,8 @@ struct cw_keyer_config {
     uint8_t weight;              /* "Weight [25-40]": dah length in tenths of a dit (30 = 3:1) */
     uint16_t sidetone_hz;        /* 0 = no paddle sidetone */
     uint8_t sidetone_db;         /* attenuation, 0 = loudest */
+    bool sidetone_key_input;     /* deviation from v2.95: local sidetone for straight key / external keyer / USB DTR */
+    bool sidetone_paddle;        /* deviation from v2.95: local sidetone for the built-in iambic paddle keyer */
     uint16_t lf_delay_ms;        /* "Lf delay ms [0-500]": sidetone is cut this long (+5) after key-up */
     uint16_t key_delay_ms;       /* "Key delay ms [0-250]"; only the low byte travels in events */
     uint8_t out_mode[CWK_OUTPUT_COUNT];   /* OUT0..OUT2 mode */
@@ -181,6 +183,7 @@ struct cw_keyer {
     uint8_t cp_opposite;
     uint32_t cp_tick;
     bool cp_key;
+    bool cp_sidetone_on;             /* true while the current element started a local sidetone burst */
     uint8_t cp_key_param;
     uint8_t cp_seq;
 

@@ -40,6 +40,9 @@ struct fake {
     uint8_t rx_bits;               /* receive playout options, WEB_RX_* */
     bool rx_save_fails;
     int rx_sets;
+    uint8_t st_bits;               /* local sidetone sources, WEB_ST_* */
+    bool st_save_fails;
+    int st_sets;
 };
 
 static int fk_write(void *ctx, int pcb, const uint8_t *data, size_t len)
@@ -815,6 +818,26 @@ static struct fake *alloc_rx_fake(uint8_t bits)
     return f;
 }
 
+static uint8_t fk_st_get(void *ctx) { return ((struct fake *)ctx)->st_bits; }
+
+static bool fk_st_set(void *ctx, uint8_t bits)
+{
+    struct fake *f = ctx;
+    ++f->st_sets;
+    f->st_bits = bits;
+    return !f->st_save_fails;
+}
+
+static struct fake *alloc_sidetone_fake(uint8_t bits, bool panel)
+{
+    struct fake *f = alloc_fake(8192);
+    f->settings.raw[settings_off_device_type] = panel ? 1 : 0;
+    f->web.env.sidetone_sources_get = fk_st_get;
+    f->web.env.sidetone_sources_set = fk_st_set;
+    f->st_bits = bits;
+    return f;
+}
+
 static struct fake *alloc_pass_fake(uint8_t running)
 {
     struct fake *f = alloc_fake(8192);
@@ -958,6 +981,81 @@ static void test_rx_playout_post(void)
     post_form(f, 0, "/rx-playout", "rx=111", ACTION);    /* a locked unit needs the login */
     CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
     CHECK_EQ_INT(0, f->rx_bits);
+    free(f);
+}
+
+/* OpenRRC local sidetone sources: three checkboxes inside the Sidetone section of the Keyer page (P5, control unit only),
+ * with no name= attribute so the main Submit button does not send them to /settings. */
+static void test_sidetone_sources_on_keyer_page(void)
+{
+    struct fake *f = alloc_fake(8192);
+    f->settings.raw[settings_off_device_type] = 1;       /* control unit, no callbacks */
+    get(f, 0, "/settings.htm?P5", NULL);
+    CHECK(strstr(answer(f, 0), "Local sidetone for") == NULL);
+    free(f);
+
+    f = alloc_sidetone_fake(WEB_ST_KEY_INPUT | WEB_ST_PADDLE | WEB_ST_WINKEYER, false);
+    get(f, 0, "/settings.htm?P5", NULL);                 /* radio unit: not shown */
+    CHECK(strstr(answer(f, 0), "Local sidetone for") == NULL);
+    free(f);
+
+    f = alloc_sidetone_fake(WEB_ST_PADDLE | WEB_ST_WINKEYER, true);
+    get(f, 0, "/settings.htm?P5", NULL);
+    const char *page = answer(f, 0);
+    const char *sec = strstr(page, "<h2>Sidetone</h2>");
+    const char *row = strstr(page, "<td>Local sidetone for</td>");
+    const char *end = strstr(page, "</form>\r\n");
+    CHECK(sec != NULL && row != NULL && end != NULL && sec < row && row < end);
+    CHECK(strstr(page, "<input type=\"checkbox\" data-st=\"1\"> Key input (straight key, external keyer, USB DTR)") != NULL);
+    CHECK(strstr(page, "<input type=\"checkbox\" data-st=\"2\" checked> Paddle") != NULL);
+    CHECK(strstr(page, "<input type=\"checkbox\" data-st=\"4\" checked> WinKeyer") != NULL);
+    CHECK(strstr(page, "name=\"st\"") == NULL);
+    CHECK(strstr(page, "style=") == NULL);
+    get(f, 1, "/settings.htm?P1", NULL);                 /* only the Keyer page */
+    CHECK(strstr(answer(f, 1), "Local sidetone for") == NULL);
+    free(f);
+}
+
+static void test_sidetone_sources_post(void)
+{
+    static const char ACTION[] = "X-OpenRRC-Action: sidetone-sources\r\n";
+    struct fake *f = alloc_sidetone_fake(WEB_ST_KEY_INPUT, true);
+    post_form(f, 0, "/sidetone-sources", "st=011", NULL);   /* missing header */
+    CHECK(strstr(answer(f, 0), "403 Forbidden") != NULL);
+    post_form(f, 1, "/sidetone-sources", "st=011", "X-OpenRRC-Action: rx-playout\r\n");
+    CHECK(strstr(answer(f, 1), "403 Forbidden") != NULL);
+    post_form(f, 2, "/sidetone-sources", "st=012", ACTION);
+    CHECK(strstr(answer(f, 2), "400 Bad Request") != NULL);
+    post_form(f, 3, "/sidetone-sources", "rx=011", ACTION);
+    CHECK(strstr(answer(f, 3), "400 Bad Request") != NULL);
+    CHECK_EQ_INT(0, f->st_sets);
+    CHECK_EQ_INT(WEB_ST_KEY_INPUT, f->st_bits);
+    free(f);
+
+    f = alloc_sidetone_fake(WEB_ST_KEY_INPUT, true);
+    post_form(f, 0, "/sidetone-sources", "st=011", ACTION);
+    CHECK(strstr(answer(f, 0), "200 Saved") != NULL);
+    CHECK_EQ_INT(WEB_ST_PADDLE | WEB_ST_WINKEYER, f->st_bits);
+    CHECK_EQ_INT(0, f->saves);                           /* vendor settings are not written */
+    CHECK(!f->web.settings_dirty);
+    f->st_save_fails = true;
+    post_form(f, 1, "/sidetone-sources", "st=100", ACTION);
+    CHECK(strstr(answer(f, 1), "202 Applied, not saved") != NULL);
+    CHECK_EQ_INT(WEB_ST_KEY_INPUT, f->st_bits);
+    CHECK_EQ_INT(2, f->st_sets);
+    free(f);
+
+    f = alloc_fake(8192);                                /* no platform support */
+    post_form(f, 0, "/sidetone-sources", "st=100", ACTION);
+    CHECK(strstr(answer(f, 0), "503") != NULL);
+    free(f);
+
+    f = alloc_sidetone_fake(0, true);
+    settings_set_string(&f->settings, SETTING_WEBUSR1, "admin");
+    settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
+    post_form(f, 0, "/sidetone-sources", "st=111", ACTION); /* a locked unit needs the login */
+    CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
+    CHECK_EQ_INT(0, f->st_bits);
     free(f);
 }
 
@@ -1345,6 +1443,8 @@ int main(void)
     RUN(test_audio_stream_post);
     RUN(test_rx_playout_on_audio_page);
     RUN(test_rx_playout_post);
+    RUN(test_sidetone_sources_on_keyer_page);
+    RUN(test_sidetone_sources_post);
     RUN(test_settings_post_changes_value_and_redirects);
     RUN(test_settings_post_without_refurl_answers_apply_prompt);
     RUN(test_settings_post_needs_the_login);

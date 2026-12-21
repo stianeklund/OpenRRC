@@ -566,8 +566,9 @@ static void cp_start_element(struct cw_keyer *ck)
 {
     paddle_hook(ck, true);
     const uint8_t dit = current_dit_ms(ck);
+    const bool is_straight_key = ck->cp_contacts == STRAIGHT_KEY_REQUEST;
     ck->cp_dit_ms = dit;
-    if (ck->cp_contacts == STRAIGHT_KEY_REQUEST) {
+    if (is_straight_key) {
         ck->cp_count = STRAIGHT_KEY_MAX_MS;
     } else if (ck->cp_contacts == PADDLE_DAH) {
         ck->cp_count = weighted_ms(dit, ck->cfg.weight);
@@ -575,7 +576,11 @@ static void cp_start_element(struct cw_keyer *ck)
         ck->cp_count = dit;
     }
     ck->cp_state = CWK_CP_ELEMENT;
-    if (ck->cfg.sidetone_hz != 0 && ck->hal.sidetone_start != NULL) {
+    /* Deviation from v2.95, which plays local sidetone for both key input and paddle whenever sidetone_hz != 0. */
+    const bool sidetone_on = ck->cfg.sidetone_hz != 0 &&
+                             (is_straight_key ? ck->cfg.sidetone_key_input : ck->cfg.sidetone_paddle);
+    ck->cp_sidetone_on = sidetone_on;
+    if (sidetone_on && ck->hal.sidetone_start != NULL) {
         ck->hal.sidetone_start(ck->hal.ctx, ck->cfg.sidetone_hz, ck->cfg.sidetone_db,
                                SIDETONE_BURST_MS);
     }
@@ -589,10 +594,12 @@ static void cp_start_element(struct cw_keyer *ck)
 
 static void cp_end_element(struct cw_keyer *ck)
 {
-    if (ck->cfg.sidetone_hz != 0 && ck->hal.sidetone_release != NULL) {
+    /* Deviation from v2.95: release only when this element started a local sidetone burst. */
+    if (ck->cp_sidetone_on && ck->hal.sidetone_release != NULL) {
         ck->hal.sidetone_release(ck->hal.ctx,
                                  (uint16_t)(ck->cfg.lf_delay_ms + SIDETONE_RELEASE_BASE_MS));
     }
+    ck->cp_sidetone_on = false;
     key_output(ck, false, 0);
     ++ck->cp_seq;
     ck->cp_key = false;
