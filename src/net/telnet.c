@@ -167,6 +167,13 @@ int telnet_send_buffer(struct telnet_session *t)
     return 0;
 }
 
+size_t telnet_tx_room(const struct telnet_session *t)
+{
+    if (t->pcb < 0)
+        return SIZE_MAX;
+    return t->tx_len < TELNET_TX_RING ? (size_t)(TELNET_TX_RING - t->tx_len) : 0u;
+}
+
 uint8_t telnet_putchar(struct telnet_session *t, uint8_t byte)
 {
     if (t->pcb < 0)

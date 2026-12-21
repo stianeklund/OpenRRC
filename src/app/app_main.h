@@ -54,7 +54,8 @@ enum {
     APP_LED_STEP_MS = 100,
     APP_SUPPLY_EXTERNAL_MIN = 0x271,      /* supply reading: below = USB power */
     APP_COM_BAUD_CONSOLE = 38400,         /* UART0 before the settings are read */
-    APP_SIP_RX_MAX = 1472
+    APP_SIP_RX_MAX = 1472,
+    APP_WINKEYER_LINE_MAX = 96            /* WinKeyer debug text gathered into lines; longer text is split */
 };
 
 enum app_boot_result {
@@ -154,6 +155,7 @@ struct app {
     /* --- radio --- */
     struct radio_modes radio;
     struct cw_keyer keyer;     /* paddle keyer / Morse player (control panel), key replay (radio site) */
+    bool keyer_block_applied;  /* the boot copied the settings' keyer block (app_keyer_apply_settings) */
     struct winkeyer winkeyer;       /* WinKeyer host protocol on the COM ports set to function 8 */
 
     /* --- console debug menu toggles (all off at power-up) --- */
@@ -162,6 +164,9 @@ struct app {
     bool icom_mic_debug;            /* TIMER0 pulse link "rx:" / "tx:" traces */
     bool mode10_debug;              /* modes 10 / 18 poll slowly */
     bool winkeyer_debug;
+    /* WinKeyer text waiting for its line end (app_keyer.c): it goes out a whole line at a time on the droppable trace sink */
+    char winkeyer_line[APP_WINKEYER_LINE_MAX];
+    uint8_t winkeyer_line_len;
 
     /* --- OpenRRC's own options (settings/openrrc_options.h), not part of the v2.95 settings --- */
     struct openrrc_options options;

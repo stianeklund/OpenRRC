@@ -34,6 +34,7 @@ static struct app *g_app;
 struct redirect {
     int (*read_key)(void *ctx);
     void (*write)(void *ctx, const uint8_t *data, size_t len);
+    size_t (*room)(void *ctx);
     void *ctx;
 };
 static struct redirect g_redirect;
@@ -197,15 +198,17 @@ static void console_log(void *ctx, const char *line)
     console_actions_log(&g_console, line);
 }
 
-/* COMx trace lines: the room is the free space of the UART0 ring; a redirected console (Telnet, USB HID terminal) cannot
- * tell, so only the guard against nested output applies there. */
+/* COMx and WinKeyer trace lines: the room is the free space of the UART0 ring, or what the redirected console (Telnet)
+ * reports; a channel that cannot tell (the USB HID terminal) has only the guard against nested output. */
 static void console_trace_line(void *ctx, const char *line)
 {
     (void)ctx;
     if (irq_text_defer(line))
         return;
     irq_text_drain();
-    const size_t room = g_redirect.write != NULL ? SIZE_MAX : uart_port_tx_free(&g_app->uart[UART_ID_0]);
+    size_t room = uart_port_tx_free(&g_app->uart[UART_ID_0]);
+    if (g_redirect.write != NULL)
+        room = g_redirect.room != NULL ? g_redirect.room(g_redirect.ctx) : SIZE_MAX;
     (void)console_actions_trace(&g_console, line, room);
 }
 
@@ -248,16 +251,17 @@ void port_console_print_serial(const char *text)
     const struct redirect saved = g_redirect;
     const bool saved_attached = g_console.attached;
 
-    g_redirect = (struct redirect){ NULL, NULL, NULL };
+    g_redirect = (struct redirect){ NULL, NULL, NULL, NULL };
     console_actions_set_attached(&g_console, uart0_console_enabled());
     console_actions_print(&g_console, text);
     console_actions_set_attached(&g_console, saved_attached);
     g_redirect = saved;
 }
 
-void port_console_redirect(int (*read_key)(void *ctx), void (*write)(void *ctx, const uint8_t *data, size_t len), void *ctx)
+void port_console_redirect(int (*read_key)(void *ctx), void (*write)(void *ctx, const uint8_t *data, size_t len),
+                           size_t (*room)(void *ctx), void *ctx)
 {
-    g_redirect = (struct redirect){ read_key, write, ctx };
+    g_redirect = (struct redirect){ read_key, write, room, ctx };
     if (read_key != NULL || write != NULL)
         console_actions_set_attached(&g_console, true);
     else {

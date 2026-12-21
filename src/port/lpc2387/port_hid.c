@@ -194,9 +194,9 @@ static void hal_terminal_attach(void *ctx, bool attached)
 {
     (void)ctx;
     if (attached) {
-        port_console_redirect(terminal_read_key, terminal_write, NULL);
+        port_console_redirect(terminal_read_key, terminal_write, NULL, NULL);
     } else {
-        port_console_redirect(NULL, NULL, NULL);
+        port_console_redirect(NULL, NULL, NULL, NULL);
     }
 }
 

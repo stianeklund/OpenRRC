@@ -282,6 +282,26 @@ static void test_flush_is_limited_by_the_tcp_send_buffer(void)
     CHECK_EQ_INT('y', t.tx_buf[0]);
 }
 
+/* The room the console's trace lines are measured against: the free part of the send queue, no limit without a session. */
+static void test_tx_room_is_the_free_send_queue(void)
+{
+    struct fake f = {0};
+    struct telnet_hal hal = make_hal(&f);
+    hal.tcp_sndbuf = fk_sndbuf;
+    f.sndbuf = 0;                        /* nothing leaves: the queue only fills */
+    struct telnet_session t;
+    telnet_init(&t, &hal, NULL);
+    CHECK(telnet_tx_room(&t) == SIZE_MAX);
+    telnet_on_accept(&t, 1);
+    const size_t start = telnet_tx_room(&t);
+    CHECK_EQ_INT(TELNET_TX_RING - t.tx_len, (int)start);
+    telnet_putchar(&t, 'x');
+    CHECK_EQ_INT((int)start - 1, (int)telnet_tx_room(&t));
+    while (t.tx_len < TELNET_TX_RING)
+        t.tx_buf[t.tx_len++] = 'y';
+    CHECK_EQ_INT(0, (int)telnet_tx_room(&t));
+}
+
 static void test_console_getchar_blocked_while_awaiting_password(void)
 {
     struct fake f = {0};
@@ -343,6 +363,7 @@ int main(void)
     RUN(test_rx_ring_drops_silently_when_full);
     RUN(test_rx_ring_keeps_order_across_the_wrap);
     RUN(test_output_leaves_in_order_over_several_flushes);
+    RUN(test_tx_room_is_the_free_send_queue);
     RUN(test_flush_is_limited_by_the_tcp_send_buffer);
     RUN(test_console_getchar_blocked_while_awaiting_password);
     return test_report("telnet");

@@ -89,6 +89,13 @@ static void keyer_refresh_live_settings(struct app *a)
     cfg->ip_morse = num8(a, SETTING_IP_IDENTIFICATION) != 0;
     cfg->audio_tone_db = num8(a, SETTING_AUDIO_TONE_DB);
     cfg->debug_level = a->debug_level;
+    /* Deviation from v2.95, which reads the sidetone with the rest of the keyer block at boot only: once the boot has
+     * applied the block, a new sidetone pitch or level takes effect at the next element, without a restart. Setting the
+     * pitch to 0 stops the local sidetone, and with it the blanking of the radio's audio while sending. */
+    if (a->keyer_block_applied) {
+        cfg->sidetone_hz = num16(a, SETTING_SIDE_TONE_HZ);
+        cfg->sidetone_db = num8(a, SETTING_SIDE_TONE_DB);
+    }
 }
 
 static void keyer_sample_inputs(struct app *a)
@@ -157,12 +164,34 @@ static void winkeyer_refresh_config(struct app *a)
     cfg->debug = a->winkeyer_debug;
 }
 
+static void wk_line_out(struct app *a)
+{
+    const struct platform_system_hal *sys = &a->hw->system;
+
+    a->winkeyer_line[a->winkeyer_line_len] = '\0';
+    a->winkeyer_line_len = 0;
+    if (sys->trace_line != NULL)
+        sys->trace_line(sys->ctx, a->winkeyer_line);
+    else if (sys->print != NULL)
+        sys->print(sys->ctx, a->winkeyer_line);
+}
+
+/* The engine prints as it goes (one fragment per element): its text is gathered into lines and each line goes to the
+ * droppable trace sink, so a busy console (a full Telnet send buffer, a slow UART) loses lines instead of stalling the
+ * main loop, and with it the keying. Without that sink the lines are printed. */
 static void wk_print(void *c, const char *text)
 {
-    const struct app *a = c;
+    struct app *a = c;
 
-    if (a->hw->system.print != NULL)
-        a->hw->system.print(a->hw->system.ctx, text);
+    for (; *text != '\0'; ++text) {
+        if (a->winkeyer_line_len >= APP_WINKEYER_LINE_MAX - 2u) {   /* room for the line end and the terminator */
+            a->winkeyer_line[a->winkeyer_line_len++] = '\n';
+            wk_line_out(a);
+        }
+        a->winkeyer_line[a->winkeyer_line_len++] = *text;
+        if (*text == '\n')
+            wk_line_out(a);
+    }
 }
 
 /* The paddle keyer calls it from its own tick, before the engine's. */
@@ -209,6 +238,7 @@ void app_keyer_apply_settings(struct app *a)
     cfg.lf_delay_ms = num16(a, SETTING_LF_DELAY_MS);
     cfg.key_delay_ms = num16(a, SETTING_KEY_DELAY_MS);
     cw_keyer_set_config(&a->keyer, &cfg);
+    a->keyer_block_applied = true;
 }
 
 /* app_init: the WinKeyer engine and the paddle keyer. */

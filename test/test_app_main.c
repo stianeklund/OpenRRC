@@ -840,6 +840,45 @@ static void keyer_paddle_keys_the_output_and_sidetone(void)
     CHECK(f.tone_releases > 0);
 }
 
+/* A new sidetone pitch or level applies without a restart, to the paddle keyer and the WinKeyer engine; pitch 0 stops the
+ * local sidetone. Before the boot has applied the keyer block (a mode that keeps the built-in values) the settings are not read. */
+static void sidetone_settings_apply_at_once(void)
+{
+    struct fake f;
+
+    start(&f, true);
+    f.keyer_on = true;
+    (void)app_boot(&app_instance);
+    CHECK(app_instance.keyer_block_applied);
+    settings_set_number(&app_instance.settings, SETTING_SIDE_TONE_HZ, 550);
+    settings_set_number(&app_instance.settings, SETTING_SIDE_TONE_DB, 10);
+    run_ms(1);
+    CHECK_EQ_INT(550, app_instance.keyer.cfg.sidetone_hz);
+    CHECK_EQ_INT(10, app_instance.keyer.cfg.sidetone_db);
+    app_instance.ext.level[EXT_IO_IN2] = 0;          /* tip closed */
+    run_ms(5);
+    CHECK_EQ_INT(550, f.tone_hz);
+    CHECK_EQ_INT(550, app_instance.winkeyer.config.sidetone_hz);
+    CHECK_EQ_INT(10, app_instance.winkeyer.config.sidetone_volume);
+    app_instance.ext.level[EXT_IO_IN2] = 1;
+    run_ms(400);
+
+    settings_set_number(&app_instance.settings, SETTING_SIDE_TONE_HZ, 0);
+    run_ms(1);
+    const unsigned starts = f.tone_starts;
+    app_instance.ext.level[EXT_IO_IN2] = 0;
+    run_ms(5);
+    CHECK(f.pin_level[RC_PIN_OUT0]);                 /* still keys */
+    CHECK_EQ_INT(starts, f.tone_starts);             /* without a local tone */
+    app_instance.ext.level[EXT_IO_IN2] = 1;
+    run_ms(400);
+
+    app_instance.keyer_block_applied = false;        /* built-in values in force */
+    app_instance.keyer.cfg.sidetone_hz = 800;
+    run_ms(1);
+    CHECK_EQ_INT(800, app_instance.keyer.cfg.sidetone_hz);
+}
+
 /* Types 8 / 5 / 10 reach the keyer, the K3 speed command sets its remote speed, and a replayed key holds the audio transmit. */
 static void keyer_radio_site_receive_paths(void)
 {
@@ -1152,6 +1191,30 @@ static void winkeyer_replies_reach_the_host_port(void)
     CHECK_EQ_INT(23, host.out[1]);
     CHECK_EQ_INT(0xC0, host.out[2]);
     CHECK_EQ_INT(0, app_instance.uart[UART_ID_0].tx_count);         /* COM1 is not in function 8 */
+}
+
+/* WinKeyer debug text goes out a whole line at a time on the droppable trace sink, the per-element fragments gathered into
+ * their line: a busy console drops lines instead of stalling the main loop, and with it the keying. */
+static void winkeyer_debug_lines_go_to_the_trace_sink(void)
+{
+    struct fake f;
+    struct host_line host;
+    struct uart_port *com2 = &app_instance.uart[UART_ID_3];
+
+    winkeyer_panel_in_a_call(&f);
+    host_attach(com2, &host);
+    g_trace_sink[0] = '\0';
+    hal_instance.system.trace_line = s_trace_line;
+    app_debug_flag_set(&app_instance, APP_DEBUG_WINKEYER, true);
+    host_run_ms(com2, 1);                                        /* the engine reads the switch on its tick */
+    HOST_SEND(com2, &host, 0x02, 20, 'A');
+    host_run_ms(com2, 1 + 300);
+    CHECK(strstr(g_trace_sink, "winkeyer: queued 41\n") != NULL);
+    CHECK(strstr(g_trace_sink, "winkeyer: 'A' is .-\n") != NULL);
+    CHECK(strstr(g_trace_sink, "\n.-\n") != NULL);              /* the element fragments, one line */
+    CHECK_EQ_INT(0, app_instance.winkeyer_line_len);
+    hal_instance.system.trace_line = NULL;
+    app_debug_flag_set(&app_instance, APP_DEBUG_WINKEYER, false);
 }
 
 /* The debug menu switches reach the modules that read them; every one starts off. */
@@ -1750,6 +1813,7 @@ int main(void)
     RUN(keyer_block_is_applied_only_on_a_panel_in_a_keyer_mode);
     RUN(keyer_live_settings_follow_without_flushing_the_block);
     RUN(keyer_paddle_keys_the_output_and_sidetone);
+    RUN(sidetone_settings_apply_at_once);
     RUN(keyer_radio_site_receive_paths);
     RUN(ext_inputs_follow_the_keyer_enable_byte);
     RUN(fsk_codes_are_keyed_on_the_out_lines);
@@ -1764,6 +1828,7 @@ int main(void)
     RUN(winkeyer_text_from_a_com_port_keys_the_radio);
     RUN(winkeyer_replies_reach_the_host_port);
     RUN(winkeyer_tune_keys_the_radio);
+    RUN(winkeyer_debug_lines_go_to_the_trace_sink);
     RUN(link_edge_runs_once);
     RUN(link_start_slot_waits_for_link);
     RUN(stun_gate_opens_on_first_link_up);

@@ -85,7 +85,7 @@ static const char *const LABELS[SETTING_COUNT] = {
     [SETTING_SPEED_WPM] = "Speed, WPM (0 or 10-40)",
     [SETTING_IAMBIC] = "Iambic mode",
     [SETTING_PADDLE_REVERSE] = "Paddle reverse",
-    [SETTING_WEIGHT] = "Weight (25-40)",
+    [SETTING_WEIGHT] = "Dah length, tenths of a dit (25-40, 30 = 1:3)",
     [SETTING_SIDE_TONE_HZ] = "Sidetone, Hz (0 or 300-1500)",
     [SETTING_SIDE_TONE_DB] = "Sidetone level, -dB (0-50)",
     [SETTING_LF_DELAY_MS] = "Lead-in delay, ms (0-500)",

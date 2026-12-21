@@ -892,6 +892,12 @@ static void test_cp_straight_key(void)
     CHECK_EQ_INT(0, f.mock.sent[1].key);
     CHECK_EQ_INT(101, f.mock.sent[1].tick);
 
+    /* The break-in ends 2 dits after the key-up, as after a paddled element: the paddle hook goes off. */
+    CHECK(f.mock.hook_count >= 1);
+    CHECK(f.mock.hooks[f.mock.hook_count - 1]);
+    run(&f, 2u * f.ck.cp_dit_ms);
+    CHECK(!f.mock.hooks[f.mock.hook_count - 1]);
+
     /* The contact only counts in "IN0 mode" straight key, the USB DTR line always does. */
     struct fixture g;
     setup(&g, true);

@@ -628,7 +628,10 @@ static void cp_element(struct cw_keyer *ck)
         if (straight_key(ck) && ck->cp_count != 0) {
             return;
         }
-        ck->cp_count = 0;
+        /* The idle state counts this down and then ends the break-in (paddle hook off), as after a paddled element.
+         * It was 0 here, so after a straight key or USB DTR element the hook stayed on: the WinKeyer engine kept
+         * refusing host text and tune until the next paddled element. */
+        ck->cp_count = (uint16_t)(ck->cp_dit_ms << 1);
         ck->cp_state = CWK_CP_IDLE;
     } else {
         if (ck->cfg.iambic >= CWK_IAMBIC_MODE_B) {

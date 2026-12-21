@@ -110,9 +110,11 @@ void port_staging_bootloader_words(uint32_t *magic, uint32_t *version)
     *version = boot_version;
 }
 
-void port_console_redirect(int (*read_key)(void *ctx), void (*write)(void *ctx, const uint8_t *data, size_t len), void *ctx)
+void port_console_redirect(int (*read_key)(void *ctx), void (*write)(void *ctx, const uint8_t *data, size_t len),
+                           size_t (*room)(void *ctx), void *ctx)
 {
     (void)ctx;
+    (void)room;
     terminal_read = read_key;
     terminal_write = write;
     terminal_redirected = read_key != NULL;

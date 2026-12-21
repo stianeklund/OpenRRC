@@ -92,6 +92,9 @@ void telnet_on_err(struct telnet_session *t, int err);
 /* One output byte, queued for the TCP session (console-output HAL signature). Returns `byte`. */
 uint8_t telnet_putchar(struct telnet_session *t, uint8_t byte);
 
+/* Bytes telnet_putchar takes now without waiting for the network; no limit without a session (the text is discarded). */
+size_t telnet_tx_room(const struct telnet_session *t);
+
 /* Drains what is queued in the send ring via one tcp_write + tcp_output. Returns 0 on success. */
 int telnet_send_buffer(struct telnet_session *t);
 

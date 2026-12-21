@@ -52,16 +52,22 @@ static void telnet_text(void *ctx, const uint8_t *data, size_t len)
         (void)telnet_putchar(&g_telnet, data[i]);
 }
 
+static size_t telnet_room(void *ctx)
+{
+    (void)ctx;
+    return telnet_tx_room(&g_telnet);
+}
+
 static void telnet_console_on(void *ctx)
 {
     (void)ctx;
-    port_console_redirect(telnet_key, telnet_text, NULL);
+    port_console_redirect(telnet_key, telnet_text, telnet_room, NULL);
 }
 
 static void telnet_console_off(void *ctx)
 {
     (void)ctx;
-    port_console_redirect(NULL, NULL, NULL);
+    port_console_redirect(NULL, NULL, NULL, NULL);
 }
 
 static void telnet_print(void *ctx, const char *text)
