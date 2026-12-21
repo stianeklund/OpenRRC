@@ -448,9 +448,9 @@ static void refresh_radio_env(struct app *a)
 {
     a->radio.env.keep_radio_on = num8(a, SETTING_AUTO_CONNECT) != 0;
     a->radio.env.keyer_speed_sync = control_panel(a) && a->keyer_pin;
-    /* Read live: the PTT delay takes the hold (audio packet size x jitter start, which SDP can change)
-     * each time it arms; out0..2 on/off are read on every pass. */
-    a->radio.rc.cfg.ptt_delay_ms = (uint16_t)(num8(a, SETTING_AUDIO_PACKET_SIZE) * a->rtp.jitter_start);
+    /* Read live: the PTT delay takes the hold (audio packet size x jitter start, which SDP can change; with the OpenRRC
+     * adaptive delay the highest target) each time it arms; out0..2 on/off are read on every pass. */
+    a->radio.rc.cfg.ptt_delay_ms = (uint16_t)(num8(a, SETTING_AUDIO_PACKET_SIZE) * rtp_ptt_hold_packets(&a->rtp));
     a->radio.rc.cfg.out_onoff[0] = num8(a, SETTING_OUT0_ON_OFF) != 0;
     a->radio.rc.cfg.out_onoff[1] = num8(a, SETTING_OUT1_ON_OFF) != 0;
     a->radio.rc.cfg.out_onoff[2] = num8(a, SETTING_OUT2_ON_OFF) != 0;
@@ -518,6 +518,27 @@ bool app_options_save(struct app *a)
 
     settings_spi_flash_hal(&flash, &a->flash);
     return openrrc_options_save(&a->options, &flash);
+}
+
+uint8_t app_rx_playout_get(const struct app *a)
+{
+    return (uint8_t)((a->options.smooth_playout ? APP_RX_SMOOTH : 0) | (a->options.concealment ? APP_RX_CONCEAL : 0) |
+                     (a->options.adaptive_delay ? APP_RX_ADAPT : 0));
+}
+
+void app_rx_playout_set(struct app *a, uint8_t bits)
+{
+    a->options.smooth_playout = (bits & APP_RX_SMOOTH) != 0;
+    a->options.concealment = (bits & APP_RX_CONCEAL) != 0;
+    a->options.adaptive_delay = (bits & APP_RX_ADAPT) != 0;
+    app_rtp_options_apply(a);
+}
+
+void app_rtp_options_apply(struct app *a)
+{
+    rtp_set_smooth_playout(&a->rtp, a->options.smooth_playout);
+    rtp_set_concealment(&a->rtp, a->options.concealment);
+    rtp_set_adaptive_delay(&a->rtp, a->options.adaptive_delay);
 }
 
 bool app_options_read_stored(struct app *a, struct openrrc_options *out)
@@ -591,6 +612,7 @@ void app_init(struct app *a, const struct platform_hal *hw)
 {
     memset(a, 0, sizeof *a);
     a->hw = hw;
+    openrrc_options_defaults(&a->options);   /* until boot reads the record */
     scheduler_init(&a->sched);
     a->sched.trace = trace_hook;
     a->sched.trace_ctx = a;
@@ -801,7 +823,7 @@ static void boot_radio(struct app *a)
     cfg.ptt_off_mute_delay = num8(a, SETTING_PTT_OFF_MUTE_DELAY);
     cfg.debug_level = a->debug_level;
     cfg.com2_mode = num8(a, SETTING_COM2_MODE);
-    cfg.ptt_delay_ms = (uint16_t)(num8(a, SETTING_AUDIO_PACKET_SIZE) * a->rtp.jitter_start);
+    cfg.ptt_delay_ms = (uint16_t)(num8(a, SETTING_AUDIO_PACKET_SIZE) * rtp_ptt_hold_packets(&a->rtp));
     cfg.com1_forward = a->com_function[0].mode != 0;
     cfg.com2_function = a->com_function[1].mode;
     cfg.board_rev = a->hw_rev;
@@ -870,6 +892,7 @@ static void boot_rtp(struct app *a)
     a->rtp_env.mode = num8(a, SETTING_MODE);
     a->rtp_env.tx_mode = (enum rtp_tx_mode)num8(a, SETTING_RTP_TX_MODE);
     rtp_init(&a->rtp, &hal, &a->rtp_env);
+    app_rtp_options_apply(a);
     (void)rtp_set_jitter_depth(&a->rtp, num8(a, SETTING_JITTER_BUF_SIZE));
     (void)rtp_set_jitter_start(&a->rtp, num8(a, SETTING_JITTER_DELAY));
     rtp_set_tos(&a->rtp, num8(a, SETTING_TYPE_OF_SERVICE));

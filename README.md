@@ -60,6 +60,13 @@ uses minimal JavaScript. The previews below show the Status page with sample dat
 - **Audio stream off option:** Disables active audio streaming while keeping RTP keep-alives (and PTT signaling when
   keyed) running and dropping received peer audio—useful for digital modes whose audio does not go through the RRC link.
   Available in any program mode from the **Audio** web page or console radio menu.
+- **Receive playout options:** **Smooth playout** (on by default) keeps the audio timing when a packet is lost and
+  fades instead of clicking; it no longer replays a frame when the unit is briefly busy. **Loss concealment** (off by
+  default) fills short gaps with quiet noise. **Adaptive delay** (off by default) starts at the configured jitter delay
+  and follows the link: it raises the delay after late packets or an underrun, lowers it again when the link is calm,
+  and corrects clock drift between the units by dropping or repeating a packet. The PTT release hold then covers the
+  highest delay. Receive side only: nothing sent changes. On the **Audio** web page under Receive playout, or the console
+  audio menu (`p`, `n`, `j`; `r` shows the receive statistics). Each unit sets its own; they apply from the next call.
 - **Expanded Dynamic DNS setup:** Adds web UI fields for custom update and IP-check servers (previously
   serial-console-only), plus JavaScript presets for RemoteRig, No-IP, and Dynu (credentials and hostname must still be
   entered). Debug output never logs account names, passwords, or Authorization headers. Requests use User-Agent

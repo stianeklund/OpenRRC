@@ -993,6 +993,12 @@ static void audio_rtp_stats(struct console_actions *c)
           (unsigned)st.rx_overflow);
     emitf(c, "rx      resync %u  long gap %u\n", (unsigned)st.rx_resync, (unsigned)st.rx_long_gap);
     emitf(c, "play    underrun %u  replayed %u\n", (unsigned)st.rx_underrun, (unsigned)st.rx_main_stall);
+    if (rtp_smooth_playout(&a->rtp))
+        emitf(c, "play    gaps filled %u  noise %u\n", (unsigned)st.rx_gap_filled, (unsigned)st.rx_concealed);
+    /* The target is the live playout delay (packets); the configured one is `start` on the queue line. */
+    if (a->rtp.adapt)
+        emitf(c, "adapt   target %u  dropped %u  repeated %u\n", (unsigned)a->rtp.target, (unsigned)st.rx_adapt_drop,
+              (unsigned)st.rx_adapt_repeat);
     emitf(c, "eth rx  ring full %u  overrun %u  crc %u\n", (unsigned)a->eth.counters.rx_ring_full,
           (unsigned)a->eth.counters.rx_overrun, (unsigned)a->eth.counters.rx_crc);
     /* The step is named by its trace point (platform_hal.h APP_TRACE_*): 01xx loop steps, 02xx-06xx scheduler tasks. */
@@ -1040,6 +1046,28 @@ static void audio_action(struct console_actions *c, enum console_action action, 
         break;
     case CONSOLE_ACTION_AUDIO_RTP_STATS:
         audio_rtp_stats(c);
+        break;
+    case CONSOLE_ACTION_AUDIO_SMOOTH_PLAYOUT:
+        a->options.smooth_playout = !a->options.smooth_playout;
+        rtp_set_smooth_playout(&a->rtp, a->options.smooth_playout);
+        /* Loss concealment and adaptive delay run on the smooth playout engine: say so when they keep it on. */
+        if (!a->options.smooth_playout && (a->options.concealment || a->options.adaptive_delay))
+            emit(c, "smooth RTP  off  (n or j keeps it on; s saves)\n");
+        else
+            emitf(c, "smooth RTP  %s  (next call; s saves)\n", a->options.smooth_playout ? "on" : "off");
+        break;
+    case CONSOLE_ACTION_AUDIO_CONCEALMENT:
+        a->options.concealment = !a->options.concealment;
+        rtp_set_concealment(&a->rtp, a->options.concealment);
+        emitf(c, "loss concealment  %s  (next call; s saves)\n", a->options.concealment ? "on" : "off");
+        break;
+    case CONSOLE_ACTION_AUDIO_ADAPTIVE_DELAY:
+        a->options.adaptive_delay = !a->options.adaptive_delay;
+        rtp_set_adaptive_delay(&a->rtp, a->options.adaptive_delay);
+        emitf(c, "adaptive delay  %s  (next call; s saves)\n", a->options.adaptive_delay ? "on" : "off");
+        break;
+    case CONSOLE_ACTION_AUDIO_OPTIONS_SAVE:
+        emit(c, app_options_save(a) ? "options saved\n" : "options NOT saved (flash write failed or read-only build)\n");
         break;
     case CONSOLE_ACTION_AUDIO_RTP_STATS_RESET:
         /* The Ethernet counters are diagnostics only: clearing them here lines them up with the RTP statistics. */
@@ -1108,6 +1136,8 @@ static int run(void *ctx, enum console_action action, uint8_t key, const char ar
     case CONSOLE_ACTION_AUDIO_RTP: case CONSOLE_ACTION_AUDIO_TONE_1000_LOCAL: case CONSOLE_ACTION_AUDIO_TONE_1000_REMOTE:
     case CONSOLE_ACTION_AUDIO_TONE_LOCAL: case CONSOLE_ACTION_AUDIO_TONE_OFF: case CONSOLE_ACTION_AUDIO_SHOW_LEVELS:
     case CONSOLE_ACTION_AUDIO_RTP_STATS: case CONSOLE_ACTION_AUDIO_RTP_STATS_RESET:
+    case CONSOLE_ACTION_AUDIO_SMOOTH_PLAYOUT: case CONSOLE_ACTION_AUDIO_OPTIONS_SAVE: case CONSOLE_ACTION_AUDIO_CONCEALMENT:
+    case CONSOLE_ACTION_AUDIO_ADAPTIVE_DELAY:
         audio_action(c, action, args, key);
         break;
     case CONSOLE_ACTION_CODEC_INIT: audio_control_codec_init(&a->audio); break;
@@ -1277,6 +1307,9 @@ static void hal_state(void *ctx, uint8_t slot, char *out)
         case CONSOLE_STATE_WINKEYER: on = app_debug_flag_get(a, APP_DEBUG_WINKEYER); break;
         case CONSOLE_STATE_AUDIO_MODE: text = c->audio_mode < 4 ? AUDIO_PATHS[c->audio_mode] : "-"; break;
         case CONSOLE_STATE_LEVELS: on = a->mixer.sw.debug_levels; break;
+        case CONSOLE_STATE_SMOOTH_PLAYOUT: on = a->options.smooth_playout; break;
+        case CONSOLE_STATE_CONCEALMENT: on = a->options.concealment; break;
+        case CONSOLE_STATE_ADAPTIVE_DELAY: on = a->options.adaptive_delay; break;
         case CONSOLE_STATE_QUALITY:
             if (a->audio_quality < 12) {
                 char *end = copy_text(out, QUALITY_RATES[a->audio_quality / 3], 3);

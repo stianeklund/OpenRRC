@@ -10,6 +10,7 @@ static const uint8_t k_magic[4] = {'O', 'R', 'R', 'C'};
 void openrrc_options_defaults(struct openrrc_options *o)
 {
     memset(o, 0, sizeof *o);
+    o->smooth_playout = true;   /* deviation from v2.95 playout, on by default (rtp_set_smooth_playout) */
 }
 
 size_t openrrc_options_encode(const struct openrrc_options *o, uint8_t *out, size_t cap)
@@ -23,6 +24,9 @@ size_t openrrc_options_encode(const struct openrrc_options *o, uint8_t *out, siz
     out[5] = OPENRRC_OPTIONS_PAYLOAD;
     out[6] = o->ts590_pass;
     out[7] = o->audio_off ? 1 : 0;
+    out[8] = o->smooth_playout ? 1 : 0;
+    out[9] = o->concealment ? 1 : 0;
+    out[10] = o->adaptive_delay ? 1 : 0;
     const uint16_t crc = crc16_xmodem(out, body);
     out[body] = (uint8_t)(crc & 0xffu);
     out[body + 1] = (uint8_t)(crc >> 8);
@@ -44,6 +48,12 @@ bool openrrc_options_decode(struct openrrc_options *o, const uint8_t *rec, size_
     o->ts590_pass = rec[OPENRRC_OPTIONS_HEADER];
     if (payload >= 2)
         o->audio_off = rec[OPENRRC_OPTIONS_HEADER + 1] != 0;
+    if (rec[4] >= 3 && payload >= 3)
+        o->smooth_playout = rec[OPENRRC_OPTIONS_HEADER + 2] != 0;
+    if (rec[4] >= 4 && payload >= 4)
+        o->concealment = rec[OPENRRC_OPTIONS_HEADER + 3] != 0;
+    if (rec[4] >= 5 && payload >= 5)
+        o->adaptive_delay = rec[OPENRRC_OPTIONS_HEADER + 4] != 0;
     return true;
 }
 

@@ -37,6 +37,9 @@ struct fake {
     int pass_sets;
     bool audio_off, audio_save_fails;
     int audio_sets;
+    uint8_t rx_bits;               /* receive playout options, WEB_RX_* */
+    bool rx_save_fails;
+    int rx_sets;
 };
 
 static int fk_write(void *ctx, int pcb, const uint8_t *data, size_t len)
@@ -791,6 +794,25 @@ static struct fake *alloc_audio_fake(bool off)
     return f;
 }
 
+static uint8_t fk_rx_get(void *ctx) { return ((struct fake *)ctx)->rx_bits; }
+
+static bool fk_rx_set(void *ctx, uint8_t bits)
+{
+    struct fake *f = ctx;
+    ++f->rx_sets;
+    f->rx_bits = bits;
+    return !f->rx_save_fails;
+}
+
+static struct fake *alloc_rx_fake(uint8_t bits)
+{
+    struct fake *f = alloc_fake(8192);
+    f->web.env.rx_playout_get = fk_rx_get;
+    f->web.env.rx_playout_set = fk_rx_set;
+    f->rx_bits = bits;
+    return f;
+}
+
 static struct fake *alloc_pass_fake(uint8_t running)
 {
     struct fake *f = alloc_fake(8192);
@@ -863,6 +885,72 @@ static void test_audio_stream_post(void)
     post_form(f, 0, "/audio-stream", "audio=1", ACTION);   /* a locked unit needs the login */
     CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
     CHECK(!f->audio_off);
+    free(f);
+}
+
+/* OpenRRC receive playout options: three ON/OFF buttons on the Audio page (P3), in a form of their own after the settings
+ * form, so they follow Transport tuning (the jitter buffer). Only where the platform offers them. */
+static void test_rx_playout_on_audio_page(void)
+{
+    struct fake *f = alloc_fake(8192);
+    get(f, 0, "/settings.htm?P3", NULL);
+    CHECK(strstr(answer(f, 0), "Receive playout") == NULL);
+    free(f);
+
+    f = alloc_rx_fake(WEB_RX_SMOOTH | WEB_RX_ADAPT);
+    get(f, 0, "/settings.htm?P3", NULL);
+    const char *page = answer(f, 0);
+    const char *tuning = strstr(page, "<h2>Transport tuning</h2>");
+    const char *setfrm_end = tuning != NULL ? strstr(tuning, "</form>") : NULL;
+    const char *rx = strstr(page, "<h2>Receive playout</h2>");
+    CHECK(tuning != NULL && setfrm_end != NULL && rx != NULL && rx > setfrm_end);
+    CHECK(strstr(page, "<td>Smooth playout</td><td><input type=\"submit\" data-rx=\"1\" value=\"ON\" class=\"ok\">") != NULL);
+    CHECK(strstr(page, "<td>Loss concealment</td><td><input type=\"submit\" data-rx=\"2\" value=\"OFF\" class=\"bad\">") != NULL);
+    CHECK(strstr(page, "<td>Adaptive delay</td><td><input type=\"submit\" data-rx=\"4\" value=\"ON\" class=\"ok\">") != NULL);
+    CHECK(strstr(page, "style=") == NULL);
+    get(f, 1, "/settings.htm?P1", NULL);                 /* only the Audio page */
+    CHECK(strstr(answer(f, 1), "Receive playout") == NULL);
+    free(f);
+}
+
+static void test_rx_playout_post(void)
+{
+    static const char ACTION[] = "X-OpenRRC-Action: rx-playout\r\n";
+    struct fake *f = alloc_rx_fake(WEB_RX_SMOOTH);
+    post_form(f, 0, "/rx-playout", "rx=011", NULL);     /* the script-only header is missing */
+    CHECK(strstr(answer(f, 0), "403 Forbidden") != NULL);
+    post_form(f, 1, "/rx-playout", "rx=011", "X-OpenRRC-Action: audio-stream\r\n");
+    CHECK(strstr(answer(f, 1), "403 Forbidden") != NULL);
+    post_form(f, 2, "/rx-playout", "rx=012", ACTION);
+    CHECK(strstr(answer(f, 2), "400 Bad Request") != NULL);
+    post_form(f, 3, "/rx-playout", "audio=1", ACTION);   /* wrong length and field */
+    CHECK(strstr(answer(f, 3), "400 Bad Request") != NULL);
+    CHECK_EQ_INT(0, f->rx_sets);
+    CHECK_EQ_INT(WEB_RX_SMOOTH, f->rx_bits);
+    free(f);
+
+    f = alloc_rx_fake(WEB_RX_SMOOTH);
+    post_form(f, 0, "/rx-playout", "rx=011", ACTION);
+    CHECK(strstr(answer(f, 0), "200 Saved") != NULL);
+    CHECK_EQ_INT(WEB_RX_CONCEAL | WEB_RX_ADAPT, f->rx_bits);
+    f->rx_save_fails = true;
+    post_form(f, 1, "/rx-playout", "rx=100", ACTION);
+    CHECK(strstr(answer(f, 1), "202 Applied, not saved") != NULL);
+    CHECK_EQ_INT(WEB_RX_SMOOTH, f->rx_bits);
+    CHECK_EQ_INT(2, f->rx_sets);
+    free(f);
+
+    f = alloc_fake(8192);                                /* no platform support */
+    post_form(f, 0, "/rx-playout", "rx=100", ACTION);
+    CHECK(strstr(answer(f, 0), "503") != NULL);
+    free(f);
+
+    f = alloc_rx_fake(0);
+    settings_set_string(&f->settings, SETTING_WEBUSR1, "admin");
+    settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
+    post_form(f, 0, "/rx-playout", "rx=111", ACTION);    /* a locked unit needs the login */
+    CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
+    CHECK_EQ_INT(0, f->rx_bits);
     free(f);
 }
 
@@ -1248,6 +1336,8 @@ int main(void)
     RUN(test_twin_cat_post);
     RUN(test_audio_stream_on_audio_page);
     RUN(test_audio_stream_post);
+    RUN(test_rx_playout_on_audio_page);
+    RUN(test_rx_playout_post);
     RUN(test_settings_post_changes_value_and_redirects);
     RUN(test_settings_post_without_refurl_answers_apply_prompt);
     RUN(test_settings_post_needs_the_login);

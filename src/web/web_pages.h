@@ -41,6 +41,8 @@ struct web_profile_entry {
 };
 
 enum { WEB_TS590_PASS_NONE = 0xff, WEB_AUDIO_OFF_NONE = 0xff };   /* above every pass-through value (enum modes_d_ts590_pass) */
+/* OpenRRC receive playout options as bits (web_snapshot.rx_playout); NONE: not offered. */
+enum { WEB_RX_SMOOTH = 1, WEB_RX_CONCEAL = 2, WEB_RX_ADAPT = 4, WEB_RX_PLAYOUT_NONE = 0xff };
 
 /* Everything a page prints. The status struct points into the string arrays that follow it
  * (web_snapshot_link_strings repairs the pointers after a copy). The system-info strings are not copied:
@@ -55,6 +57,7 @@ struct web_snapshot {
     bool device_role_writable;       /* primary admin and a platform that can save and restart */
     uint8_t ts590_pass;              /* TS-590 twin pass-through, running value; WEB_TS590_PASS_NONE: option not offered */
     uint8_t audio_off;               /* OpenRRC option "audio stream off": 0 on, 1 off; WEB_AUDIO_OFF_NONE: option not offered */
+    uint8_t rx_playout;              /* OpenRRC receive playout options, WEB_RX_* bits; WEB_RX_PLAYOUT_NONE: not offered */
 
     struct status_page_input status;
     char status_dns[64], status_profile[32], status_external_ip[48], status_nat[32], status_quality[24], status_agent[48];

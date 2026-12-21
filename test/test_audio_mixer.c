@@ -269,6 +269,11 @@ static void put_frame(uint8_t pt, bool stereo, unsigned frames, const uint8_t *p
     b[1] = pt;
     b[2] = (uint8_t)(seq >> 8);
     b[3] = (uint8_t)seq;
+    const uint32_t ts = (uint32_t)seq * frames;
+    b[4] = (uint8_t)(ts >> 24);
+    b[5] = (uint8_t)(ts >> 16);
+    b[6] = (uint8_t)(ts >> 8);
+    b[7] = (uint8_t)ts;
     b[11] = 1;
     b[13] = stereo ? 1 : 0;
     b[14] = (uint8_t)frames;
@@ -296,6 +301,136 @@ static void rx_alaw_mono(void)
     rx_tick(&mx);    /* packet used up; no further one: silence */
     CHECK_EQ_INT(0, mx.out_l);
     CHECK_EQ_INT(0, strcmp("\naudio: rx coding 100\n", logs));   /* logged once */
+}
+
+/* An underrun can end before its fade reaches zero. Resume from the current output, not from the new packet's level. */
+static void smooth_short_underrun_reverses_fade(void)
+{
+    uint8_t loud[160], quiet[160];
+    memset(loud, 0xaa, sizeof loud);
+    memset(quiet, 0xd5, sizeof quiet);
+    const int32_t level = (int32_t)audio_alaw_decode(loud[0]) * 65536;
+    const int32_t quiet_level = (int32_t)audio_alaw_decode(quiet[0]) * 65536;
+    const unsigned ramp = 1u << AUDIO_MIXER_RAMP_SHIFT_LOW;
+
+    setup(100, 20, 8, false, true);
+    rtp_set_smooth_playout(&rtp, true);
+    CHECK(!rtp_smooth_playout(&rtp));
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    put_frame(100, false, 160, loud, sizeof loud, 5);
+    rx_tick(&mx);
+    rx_tick(&mx);
+    CHECK_EQ_INT(level / (int32_t)ramp, mx.out_l);
+    for (unsigned i = 1; i < 160; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(level, mx.out_l);
+    put_frame(100, false, 160, quiet, sizeof quiet, 6);
+    for (unsigned i = 1; i <= 8; ++i) {
+        rx_tick(&mx);
+        CHECK_EQ_INT((level / (int32_t)ramp) * (int32_t)(ramp - i), mx.out_l);
+    }
+    int32_t end = mx.out_l;
+    rx_tick(&mx);
+    CHECK_EQ_INT((end >> AUDIO_MIXER_RAMP_SHIFT_LOW) * (int32_t)(ramp - 1) + quiet_level / (int32_t)ramp, mx.out_l);
+    for (unsigned i = 1; i < ramp; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(quiet_level, mx.out_l);
+}
+
+static void smooth_missing_packet_preserves_audio_timing(void)
+{
+    uint8_t pay[160];
+    memset(pay, 0xaa, sizeof pay);
+    const int32_t level = (int32_t)audio_alaw_decode(pay[0]) * 65536;
+    const unsigned ramp = 1u << AUDIO_MIXER_RAMP_SHIFT_LOW;
+
+    setup(100, 20, 8, false, false);
+    rtp_set_smooth_playout(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    put_frame(100, false, 160, pay, sizeof pay, 5);
+    put_frame(100, false, 160, pay, sizeof pay, 7);
+    rx_tick(&mx);
+    for (unsigned i = 0; i < 160; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(level, mx.out_l);
+    CHECK_EQ_INT(1, rtp.queue_len);
+    for (unsigned i = 1; i <= 160; ++i) {
+        rx_tick(&mx);
+        CHECK_EQ_INT(i < ramp ? (level / (int32_t)ramp) * (int32_t)(ramp - i) : 0, mx.out_l);
+    }
+    rx_tick(&mx);
+    CHECK_EQ_INT(level / (int32_t)ramp, mx.out_l);
+    CHECK_EQ_INT(1, rtp.stats.rx_gap_filled);
+    CHECK_EQ_INT(1, rtp.queue_len);   /* packet 7 plays; the interrupt frees it when it asks for the next one */
+}
+
+static void noise_fill_decays_and_recovers(void)
+{
+    uint8_t pay[160];
+    memset(pay, 0xaa, sizeof pay);
+    const int32_t level = (int32_t)audio_alaw_decode(pay[0]) * 65536;
+
+    setup(100, 20, 8, false, false);
+    rtp_set_concealment(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    CHECK(rtp_smooth_playout(&rtp));
+    put_frame(100, false, 160, pay, sizeof pay, 5);
+    put_frame(100, false, 160, pay, sizeof pay, 9);
+    rx_tick(&mx);
+    for (unsigned i = 0; i < 160; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(level, mx.out_l);
+    const int32_t tracked = mx.rx.noise_level[0];
+    CHECK(tracked > 0);
+    bool nonzero = false;
+    for (unsigned gap = 0; gap < 3; ++gap) {
+        CHECK_EQ_INT(tracked >> gap, mx.rx.noise_level[0]);
+        for (unsigned i = 0; i < 160; ++i) {
+            rx_tick(&mx);
+            if (i >= 32 && mx.out_l != 0)
+                nonzero = true;
+            CHECK_EQ_INT(mx.out_l, mx.out_r);
+        }
+    }
+    CHECK(nonzero);
+    CHECK_EQ_INT(3, rtp.stats.rx_concealed);
+    for (unsigned i = 0; i < 32; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(level, mx.out_l);
+}
+
+/* Adaptive delay: a repeated packet starts with a crossfade from the last output; the packet after it continues as is. */
+static void adapt_repeat_crossfades(void)
+{
+    uint8_t a[160], b[160];
+    memset(a, 0xaa, 80);
+    memset(a + 80, 0xd5, 80);
+    memset(b, 0xaa, sizeof b);
+    const int32_t loud = (int32_t)audio_alaw_decode(0xaa) * 65536;
+    const int32_t quiet = (int32_t)audio_alaw_decode(0xd5) * 65536;
+    const unsigned shift = AUDIO_MIXER_RAMP_SHIFT_LOW, ramp = 1u << shift;
+
+    setup(100, 20, 8, false, false);
+    rtp_set_adaptive_delay(&rtp, true);
+    CHECK(rtp_enable(&rtp, PEER, 13001, PEER, 13001));
+    CHECK(rtp_smooth_playout(&rtp));
+    put_frame(100, false, 160, a, sizeof a, 5);
+    put_frame(100, false, 160, b, sizeof b, 6);
+    rx_tick(&mx);
+    for (unsigned i = 0; i < 159; ++i)
+        rx_tick(&mx);
+    rtp.adjust = 1;                 /* what the main loop asks for when the level stays low */
+    rx_tick(&mx);
+    CHECK_EQ_INT(quiet, mx.out_l);  /* end of packet 5 */
+    rx_tick(&mx);                   /* packet 5 again, faded in from where it ended */
+    CHECK_EQ_INT((quiet >> shift) * (int32_t)(ramp - 1) + (loud >> shift), mx.out_l);
+    for (unsigned i = 1; i < 160; ++i)
+        rx_tick(&mx);
+    CHECK_EQ_INT(quiet, mx.out_l);
+    rx_tick(&mx);                   /* packet 6 follows packet 5 as sent: no fade */
+    CHECK_EQ_INT(loud, mx.out_l);
+    CHECK_EQ_INT(1, rtp.stats.rx_adapt_repeat);
+    CHECK_EQ_INT(0, rtp.adjust);
 }
 
 static void rx_frame_count_is_capped(void)
@@ -586,6 +721,10 @@ int main(void)
     RUN(tx_without_buffer);
     RUN(tx_coding_zero_is_g711_and_latched);
     RUN(rx_alaw_mono);
+    RUN(smooth_short_underrun_reverses_fade);
+    RUN(smooth_missing_packet_preserves_audio_timing);
+    RUN(noise_fill_decays_and_recovers);
+    RUN(adapt_repeat_crossfades);
     RUN(rx_frame_count_is_capped);
     RUN(rx_stereo_swap);
     RUN(rx_l16_and_l12_mono);

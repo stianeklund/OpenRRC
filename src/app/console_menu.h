@@ -62,6 +62,8 @@ enum console_action {
     CONSOLE_ACTION_AUDIO_TONE_LOCAL,        /* args: frequency, level (dB), time (ms); key '6' local / '7' remote */
     CONSOLE_ACTION_AUDIO_TONE_OFF, CONSOLE_ACTION_AUDIO_SHOW_LEVELS,
     CONSOLE_ACTION_AUDIO_RTP_STATS, CONSOLE_ACTION_AUDIO_RTP_STATS_RESET,
+    CONSOLE_ACTION_AUDIO_SMOOTH_PLAYOUT, CONSOLE_ACTION_AUDIO_OPTIONS_SAVE, CONSOLE_ACTION_AUDIO_CONCEALMENT,
+    CONSOLE_ACTION_AUDIO_ADAPTIVE_DELAY,
     /* codec */
     CONSOLE_ACTION_CODEC_INIT,
     CONSOLE_ACTION_CODEC_REGISTER,          /* key '1' write, '2' set bits, '3' clear bits, '4' read; args: reg, data (hex) */
@@ -134,6 +136,9 @@ enum console_state {
     CONSOLE_STATE_PIN0,                      /* .. +5: hwtest outputs 1..6 */
     CONSOLE_STATE_CTRL_FILTER = CONSOLE_STATE_PIN0 + 6,   /* program mode 20 option: CAT filtered like mode 18 */
     CONSOLE_STATE_AUDIO_STREAM,              /* OpenRRC option: on = the RTP audio stream runs */
+    CONSOLE_STATE_SMOOTH_PLAYOUT,
+    CONSOLE_STATE_CONCEALMENT,
+    CONSOLE_STATE_ADAPTIVE_DELAY,
     CONSOLE_STATE_COUNT
 };
 

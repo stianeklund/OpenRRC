@@ -56,7 +56,7 @@ static void reset_flash(void)
 
 static void encode_decode_round_trip(void)
 {
-    struct openrrc_options o = {0x2d, true}, back;
+    struct openrrc_options o = {0x2d, true, true, true, true}, back;
     uint8_t rec[OPENRRC_OPTIONS_RECORD_MAX];
     const size_t n = openrrc_options_encode(&o, rec, sizeof rec);
 
@@ -66,6 +66,9 @@ static void encode_decode_round_trip(void)
     CHECK(openrrc_options_decode(&back, rec, n));
     CHECK_EQ_INT(0x2d, back.ts590_pass);
     CHECK(back.audio_off);
+    CHECK(back.smooth_playout);
+    CHECK(back.concealment);
+    CHECK(back.adaptive_delay);
     CHECK_EQ_INT(0, openrrc_options_encode(&o, rec, n - 1));
 }
 
@@ -74,17 +77,38 @@ static void decode_accepts_v1_record(void)
 {
     uint8_t rec[16] = {'O', 'R', 'R', 'C', 1, 1, 0x05};
     const uint16_t crc = crc16_xmodem(rec, 7);
-    struct openrrc_options back = {0, true};
+    struct openrrc_options back = {0, true, true, true, true};
 
     rec[7] = (uint8_t)crc;
     rec[8] = (uint8_t)(crc >> 8);
     CHECK(openrrc_options_decode(&back, rec, sizeof rec));
     CHECK_EQ_INT(0x05, back.ts590_pass);
-    CHECK(!back.audio_off);}
+    CHECK(!back.audio_off);
+    CHECK(back.smooth_playout);    /* not in a v1 record: the default */
+    CHECK(!back.concealment);
+    CHECK(!back.adaptive_delay);
+}
+
+/* Smooth playout is on by default; the other options keep the v2.95 behaviour. Erased flash gives the defaults. */
+static void defaults_turn_smooth_playout_on(void)
+{
+    struct openrrc_options o;
+
+    openrrc_options_defaults(&o);
+    CHECK(o.smooth_playout);
+    CHECK(!o.concealment);
+    CHECK(!o.adaptive_delay);
+    CHECK(!o.audio_off);
+    CHECK_EQ_INT(0, o.ts590_pass);
+    reset_flash();
+    o.smooth_playout = false;
+    CHECK(!openrrc_options_load(&o, &hal));
+    CHECK(o.smooth_playout);
+}
 
 static void decode_rejects_damage(void)
 {
-    struct openrrc_options o = {0x01, false}, back;
+    struct openrrc_options o = {0x01, false, false, false, false}, back;
     uint8_t rec[OPENRRC_OPTIONS_RECORD_MAX];
     const size_t n = openrrc_options_encode(&o, rec, sizeof rec);
 
@@ -99,23 +123,29 @@ static void decode_rejects_damage(void)
     CHECK_EQ_INT(0, back.ts590_pass);
 }
 
-/* A later version with a longer payload: the known first byte is still read. */
+/* v2 has no smooth playout byte, even if the payload is longer than expected. Later versions keep known fields. */
 static void decode_accepts_longer_payload(void)
 {
-    uint8_t rec[16] = {'O', 'R', 'R', 'C', 2, 3, 0x05, 0xaa, 0xbb};
-    const uint16_t crc = crc16_xmodem(rec, 9);
+    uint8_t rec[16] = {'O', 'R', 'R', 'C', 2, 6, 0x05, 0xaa, 0x00, 0xcc, 0xdd, 0xee};   /* smooth playout stored off */
     struct openrrc_options back;
 
-    rec[9] = (uint8_t)crc;
-    rec[10] = (uint8_t)(crc >> 8);
-    CHECK(openrrc_options_decode(&back, rec, sizeof rec));
-    CHECK_EQ_INT(0x05, back.ts590_pass);
-    CHECK(back.audio_off);   /* byte 1 = 0xaa */
+    for (uint8_t version = 2; version <= 6; ++version) {
+        rec[4] = version;
+        const uint16_t crc = crc16_xmodem(rec, 12);
+        rec[12] = (uint8_t)crc;
+        rec[13] = (uint8_t)(crc >> 8);
+        CHECK(openrrc_options_decode(&back, rec, sizeof rec));
+        CHECK_EQ_INT(0x05, back.ts590_pass);
+        CHECK(back.audio_off);
+        CHECK_EQ_INT(version < 3, back.smooth_playout);   /* v2 has no such byte: the default (on) */
+        CHECK_EQ_INT(version >= 4, back.concealment);
+        CHECK_EQ_INT(version >= 5, back.adaptive_delay);
+    }
 }
 
 static void flash_save_and_load(void)
 {
-    struct openrrc_options o = {0x3f, false}, back = {0x11, false};
+    struct openrrc_options o = {0x3f, false, false, false, false}, back = {0x11, false, false, false, false};
 
     reset_flash();
     CHECK(!openrrc_options_load(&back, &hal));       /* blank flash: defaults */
@@ -138,7 +168,7 @@ static void flash_save_and_load(void)
 
 static void read_only_flash_reports_failure(void)
 {
-    struct openrrc_options o = {0x01, false}, back;
+    struct openrrc_options o = {0x01, false, false, false, false}, back;
 
     reset_flash();
     read_only = true;
@@ -151,6 +181,7 @@ int main(void)
 {
     RUN(encode_decode_round_trip);
     RUN(decode_accepts_v1_record);
+    RUN(defaults_turn_smooth_playout_on);
     RUN(decode_rejects_damage);
     RUN(decode_accepts_longer_payload);
     RUN(flash_save_and_load);

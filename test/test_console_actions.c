@@ -1237,6 +1237,69 @@ static void test_radio_audio_stream_key(void)
     CHECK(!r.app.rtp_env.audio_off);
 }
 
+static void test_audio_smooth_playout_option(void)
+{
+    struct rig r;
+    struct openrrc_options stored;
+
+    rig_init(&r);
+    chip_reset();
+    spi_flash_construct(&r.app.flash, &chip_hal);
+    type(&r, "a");
+    CHECK(strstr(r.out, "p  smooth RTP  on") != NULL);    /* the default */
+    clear_out(&r);
+    type(&r, "p");
+    CHECK(strstr(r.out, "smooth RTP  off  (next call; s saves)") != NULL);
+    CHECK(!rtp_smooth_playout(&r.app.rtp));
+    type(&r, "s");
+    CHECK(app_options_read_stored(&r.app, &stored));
+    CHECK(!stored.smooth_playout);
+    type(&r, "p");
+    CHECK(r.app.options.smooth_playout);
+    type(&r, "p");
+    CHECK(!r.app.options.smooth_playout);
+    type(&r, "n");
+    CHECK(strstr(r.out, "loss concealment  on  (next call; s saves)") != NULL);
+    CHECK(!r.app.rtp.conceal);
+    type(&r, "s");
+    CHECK(app_options_read_stored(&r.app, &stored));
+    CHECK(stored.concealment);
+    CHECK(!stored.smooth_playout);
+    clear_out(&r);
+    type(&r, "p");
+    type(&r, "p");
+    CHECK(strstr(r.out, "smooth RTP  off  (n or j keeps it on; s saves)") != NULL);
+    type(&r, "n");                       /* concealment off again */
+    clear_out(&r);
+    type(&r, "j");
+    CHECK(strstr(r.out, "adaptive delay  on  (next call; s saves)") != NULL);
+    CHECK(r.app.rtp.adapt_next);
+    CHECK(!r.app.rtp.adapt);
+    clear_out(&r);
+    type(&r, "?");
+    CHECK(strstr(r.out, "j  adaptive delay  on") != NULL);
+    type(&r, "s");
+    CHECK(app_options_read_stored(&r.app, &stored));
+    CHECK(stored.adaptive_delay);
+    CHECK(!stored.concealment);
+
+    /* Boot: the stored record reaches the RTP module. */
+    rtp_set_smooth_playout(&r.app.rtp, true);
+    rtp_set_concealment(&r.app.rtp, true);
+    rtp_set_adaptive_delay(&r.app.rtp, false);
+    CHECK(app_options_read_stored(&r.app, &r.app.options));
+    app_rtp_options_apply(&r.app);
+    CHECK(!r.app.rtp.smooth_next);
+    CHECK(!r.app.rtp.conceal_next);
+    CHECK(r.app.rtp.adapt_next);
+
+    /* Web settings: the same options as bits, applied for the next call. */
+    app_rx_playout_set(&r.app, APP_RX_SMOOTH | APP_RX_CONCEAL);
+    CHECK_EQ_INT(APP_RX_SMOOTH | APP_RX_CONCEAL, app_rx_playout_get(&r.app));
+    CHECK(r.app.options.smooth_playout && r.app.options.concealment && !r.app.options.adaptive_delay);
+    CHECK(r.app.rtp.smooth_next && r.app.rtp.conceal_next && !r.app.rtp.adapt_next);
+}
+
 /* OpenRRC console layout: an action answers in one line and the prompt follows; the page marks the state; a log line
  * that arrives while the prompt is shown gets its own line and the prompt comes back. */
 static void test_one_line_replies_states_and_log_lines(void)
@@ -1382,9 +1445,13 @@ static void test_audio_rtp_stats_width(void)
     r.app.rtp.queue_len = 255;
     r.app.eth.counters.rx_ring_full = r.app.eth.counters.rx_overrun = r.app.eth.counters.rx_crc = UINT32_MAX;
     r.app.loop.pop_gap_max_ms = r.app.loop.step_max_ms = r.app.loop.step_max_where = UINT16_MAX;
+    r.app.rtp.smooth = r.app.rtp.adapt = true;
+    r.app.rtp.target = 255;
+    st->rx_gap_filled = st->rx_concealed = st->rx_adapt_drop = st->rx_adapt_repeat = UINT32_MAX;
     clear_out(&r);
     type(&r, "r");
     CHECK(strstr(r.out, "rx      packets 4294967295  lost 4294967295  late 4294967295\r\n") != NULL);
+    CHECK(strstr(r.out, "adapt   target 255  dropped 4294967295  repeated 4294967295\r\n") != NULL);
     CHECK(strstr(r.out, "frame   65535 @ 8 kHz (8191.9 ms)\r\n") != NULL);
     size_t col = 0, lines = 0;
     for (const char *p = r.out; *p != '\0'; ++p) {
@@ -1406,6 +1473,7 @@ int main(void)
 {
     RUN(test_radio_ts590_pass_through_keys);
     RUN(test_radio_audio_stream_key);
+    RUN(test_audio_smooth_playout_option);
     RUN(test_hwtest_output_mapping);
     RUN(test_banner_uses_crlf);
     RUN(test_trace_lines_drop_when_the_console_is_busy);

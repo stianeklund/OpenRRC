@@ -229,6 +229,13 @@ void app_ts590_pass_set(struct app *a, uint8_t bits);
 bool app_audio_off_get(const struct app *a);
 void app_audio_off_set(struct app *a, bool off);
 bool app_options_save(struct app *a);
+/* Hands the RTP receive options (smooth playout, loss concealment, adaptive delay) to the RTP module; they take effect on the next call.
+ * Boot calls it after reading the options record. */
+void app_rtp_options_apply(struct app *a);
+/* The same three options as bits (web settings): set takes effect on the next call and does not write flash. */
+enum { APP_RX_SMOOTH = 1, APP_RX_CONCEAL = 2, APP_RX_ADAPT = 4 };
+uint8_t app_rx_playout_get(const struct app *a);
+void app_rx_playout_set(struct app *a, uint8_t bits);
 /* The options as stored in flash now; false (and the defaults in `out`) when there is no valid record. */
 bool app_options_read_stored(struct app *a, struct openrrc_options *out);
 

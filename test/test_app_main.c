@@ -1777,6 +1777,13 @@ static void ptt_hold_and_out_on_off_are_read_live(void)
     radioctrl_ptt_delay_arm(&app_instance.radio.rc);
     CHECK_EQ_INT(40 * 5 / 10 + 1, app_instance.radio.rc.ptt_off_ticks);
     CHECK(app_instance.radio.rc.cfg.out_onoff[0]);
+
+    /* OpenRRC adaptive delay: the hold covers the highest target (buffer size - 1), so a raised target keeps the tail. */
+    rtp_set_adaptive_delay(&app_instance.rtp, true);
+    app_poll(&app_instance);
+    radioctrl_ptt_delay_cancel(&app_instance.radio.rc);
+    radioctrl_ptt_delay_arm(&app_instance.radio.rc);
+    CHECK_EQ_INT(40 * 7 / 10 + 1, app_instance.radio.rc.ptt_off_ticks);
 }
 
 /* In program mode 15 the COM0 trace switch also sets the console blocking flag of

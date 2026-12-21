@@ -20,7 +20,12 @@ enum {
     AUDIO_MIXER_IDLE_TX_LEFT = 0x131300,    /* sent while the transmit path is disabled */
     AUDIO_MIXER_IDLE_TX_RIGHT = 0x212100,
     AUDIO_MIXER_FRAMES_RESET = 160,         /* power-up frame counters: a packet starts at once */
-    AUDIO_MIXER_RX_CODING_RESET = 8
+    AUDIO_MIXER_RX_CODING_RESET = 8,
+    /* Smooth playout (rtp_set_smooth_playout): the received audio ramps linearly to silence and back over 2^shift frames,
+     * 32 at 8 and 12 kHz, 64 at 16 and 24 kHz (2.7 to 4 ms); an empty queue is asked again after 1 ms. */
+    AUDIO_MIXER_RAMP_SHIFT_LOW = 5,
+    AUDIO_MIXER_RAMP_SHIFT_HIGH = 6,
+    AUDIO_MIXER_RAMP_HIGH_FROM_KHZ = 16
 };
 
 /* Output of the tone voices for this tick. */
@@ -84,6 +89,12 @@ struct audio_mixer_rx {
     bool adpcm_held;
     uint8_t adpcm_second;
     int32_t l, r;            /* decoded pair of this tick */
+    uint8_t ramp;            /* smooth playout: progress in 2^-shift steps, full at 2^shift */
+    uint8_t ramp_source;    /* current RX source (silence, decoded frame or noise fill) */
+    uint8_t rx_source;
+    uint16_t noise_state;
+    int32_t noise_level[2];  /* recent mean absolute sample level, in Q15 with 6 extra fractional bits */
+    int32_t hold_l, hold_r;   /* output at the start of the ramp */
 };
 
 struct audio_mixer {

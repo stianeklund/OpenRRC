@@ -28,7 +28,7 @@ enum {
     WEB_SNAPSHOTS_MAX = 4,             /* most snapshot slots a platform can hand over */
     WEB_QUERY_MAX = 64,
     WEB_ROUTE_COUNT = 28,
-    WEB_POST_ROUTE_COUNT = 8
+    WEB_POST_ROUTE_COUNT = 9
 };
 
 enum web_route {
@@ -87,6 +87,10 @@ struct web_env {
      * Advanced page does not show the option. */
     bool (*audio_off_get)(void *ctx);
     bool (*audio_off_set)(void *ctx, bool off);
+    /* OpenRRC options (deviation, not in v2.95): receive playout, WEB_RX_* bits (web_pages.h). set: takes effect on the next
+     * call and saves; false when the save failed. Both NULL: the Audio page does not show them. */
+    uint8_t (*rx_playout_get)(void *ctx);
+    bool (*rx_playout_set)(void *ctx, uint8_t bits);
 };
 
 struct web_request {
@@ -111,7 +115,7 @@ struct web_job {
 /* The POST currently being received (one at a time). */
 enum web_post_kind {
     WEB_POST_NONE, WEB_POST_KIND_SETTINGS, WEB_POST_KIND_PROFILES, WEB_POST_KIND_LOGIN, WEB_POST_KIND_IMPORT,
-    WEB_POST_KIND_DEVICE_ROLE, WEB_POST_KIND_TWIN_CAT, WEB_POST_KIND_AUDIO_STREAM
+    WEB_POST_KIND_DEVICE_ROLE, WEB_POST_KIND_TWIN_CAT, WEB_POST_KIND_AUDIO_STREAM, WEB_POST_KIND_RX_PLAYOUT
 };
 
 struct web_post {

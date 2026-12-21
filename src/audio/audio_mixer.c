@@ -242,6 +242,10 @@ static void rx_decode_adpcm(struct audio_mixer_rx *x)
     }
 }
 
+/* RX_SPLICE is never a source: rx_fetch stores it as the ramp's source so the next sample starts a crossfade, as at any
+ * change of source. */
+enum rx_source { RX_SILENCE, RX_DECODED, RX_NOISE, RX_SPLICE };
+
 static void rx_fetch(struct audio_mixer *m)
 {
     struct audio_mixer_rx *x = &m->rx;
@@ -251,9 +255,33 @@ static void rx_fetch(struct audio_mixer *m)
     x->index = 0;
     x->pos = 0;
     x->data = NULL;
-    if (!rtp_playout_next(m->rtp, &f) || f.len < RTP_DATA_OFFSET)
+    const enum rtp_play next = rtp_playout_next(m->rtp, &f);
+    const uint8_t old_source = x->rx_source;
+    x->rx_source = RX_SILENCE;
+    if (next == RTP_PLAY_GAP && m->rtp->conceal) {
+        x->rx_source = RX_NOISE;
+        if (old_source == RX_NOISE) {
+            x->noise_level[0] >>= 1;
+            x->noise_level[1] >>= 1;
+        }
+    } else if (next == RTP_PLAY_NONE && rtp_smooth_playout(m->rtp)) {
+        x->noise_level[0] = x->noise_level[1] = 0;
+        /* Ask again after 1 ms once the packet is over, even if the fade is still running. */
+        x->frames = m->coding->rate_khz != 0 ? m->coding->rate_khz : 8u;
+        return;
+    }
+    /* RTP_PLAY_GAP: silence for x->frames, the frame count of the packet before (the same continuous stream) */
+    if (next != RTP_PLAY_FRAME || f.len < RTP_DATA_OFFSET)
         return;
 
+    if (rtp_smooth_playout(m->rtp)) {
+        /* A half-used byte does not carry over to a new packet. */
+        x->l12_held = false;
+        x->adpcm_held = false;
+    }
+    x->rx_source = RX_DECODED;
+    if (f.splice)
+        x->ramp_source = RX_SPLICE;   /* a repeated packet, or one after a dropped packet: crossfade from the last output */
     x->data = f.data;
     x->len = f.len;
     x->stereo = (f.data[13] & FRAME_STEREO_BIT) != 0;
@@ -285,11 +313,53 @@ static void rx_fetch(struct audio_mixer *m)
     }
 }
 
+/* Start each fade from the previous output, even if audio returns before the fade to silence has finished. */
+static void rx_ramp(struct audio_mixer *m, uint8_t source, int32_t prev_l, int32_t prev_r)
+{
+    struct audio_mixer_rx *x = &m->rx;
+    const unsigned shift = m->coding->rate_khz >= AUDIO_MIXER_RAMP_HIGH_FROM_KHZ ? AUDIO_MIXER_RAMP_SHIFT_HIGH
+                                                                               : AUDIO_MIXER_RAMP_SHIFT_LOW;
+    const uint8_t full = (uint8_t)(1u << shift);
+
+    if (source != x->ramp_source) {
+        x->hold_l = prev_l;
+        x->hold_r = prev_r;
+        x->ramp = 0;
+        x->ramp_source = source;
+    }
+    if (x->ramp >= full)
+        return;
+    const int32_t gain = ++x->ramp;
+    if (gain == full)
+        return;
+    const int32_t tail = full - gain;
+    x->l = (x->hold_l >> shift) * tail + (x->l >> shift) * gain;
+    x->r = (x->hold_r >> shift) * tail + (x->r >> shift) * gain;
+}
+
+/* A cheap level follower: division by 64 using a fixed-point accumulator. Never track synthetic audio. */
+static void noise_track(int32_t *level, int32_t sample)
+{
+    const int32_t s = sample >> 16;
+    *level += (s < 0 ? -s : s) - (*level >> 6);
+}
+
+/* Nonzero 16-bit LFSR, used only for audio. Each channel draws its own sample. */
+static int32_t noise_sample(struct audio_mixer_rx *x, unsigned channel)
+{
+    const uint16_t state = x->noise_state;
+    x->noise_state = (uint16_t)((state >> 1) ^ ((state & 1u) != 0 ? 0xb400u : 0));
+    const int32_t noise = (int32_t)(x->noise_state >> 1) - 16384;
+    return noise * (x->noise_level[channel] >> 6) * 4;
+}
+
 static void rx_step(struct audio_mixer *m)
 {
     struct audio_mixer_rx *x = &m->rx;
+    const bool audio = x->data != NULL && x->index < x->frames;
+    const int32_t prev_l = x->l, prev_r = x->r;
 
-    if (x->data != NULL && x->index < x->frames) {
+    if (audio) {
         switch (audio_dsp_format(x->coding)) {
         case AUDIO_FORMAT_L16:
             rx_decode_l16(x);
@@ -304,10 +374,24 @@ static void rx_step(struct audio_mixer *m)
             rx_decode_alaw(x);
             break;
         }
+        if (m->rtp->conceal) {
+            noise_track(&x->noise_level[0], x->l);
+            if (x->stereo)
+                noise_track(&x->noise_level[1], x->r);
+            else
+                x->noise_level[1] = 0;
+        }
+    } else if (x->rx_source == RX_NOISE) {
+        x->l = noise_sample(x, 0);
+        x->r = x->stereo ? noise_sample(x, 1) : x->l;
     } else {
         x->l = 0;
         x->r = 0;
     }
+    if (rtp_smooth_playout(m->rtp))
+        rx_ramp(m, x->rx_source, prev_l, prev_r);
+    else
+        x->ramp_source = RX_SILENCE;
     ++x->index;
     if (x->frames <= x->index)
         rx_fetch(m);
@@ -397,6 +481,7 @@ void audio_mixer_init(struct audio_mixer *m, const struct audio_mixer_hal *hal, 
     m->rx.index = AUDIO_MIXER_FRAMES_RESET;
     m->rx.frames = AUDIO_MIXER_FRAMES_RESET;
     m->rx.coding = AUDIO_MIXER_RX_CODING_RESET;
+    m->rx.noise_state = 1;
     adpcm_init(&m->tx.enc[0]);
     adpcm_init(&m->tx.enc[1]);
     adpcm_init(&m->rx.dec[0]);

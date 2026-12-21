@@ -336,6 +336,20 @@ static bool ts590_pass_set(void *ctx, uint8_t value)
 /* OpenRRC option: audio stream off (Advanced page), the same value the console radio menu sets with key 4. */
 static bool audio_off_get(void *ctx) { return app_audio_off_get(self(ctx)->app); }
 
+/* OpenRRC options: receive playout (Audio page), the values the console audio menu sets with p, n and j. */
+_Static_assert((int)WEB_RX_SMOOTH == (int)APP_RX_SMOOTH && (int)WEB_RX_CONCEAL == (int)APP_RX_CONCEAL &&
+                   (int)WEB_RX_ADAPT == (int)APP_RX_ADAPT,
+               "web and app use the same receive playout bits");
+static uint8_t rx_playout_get(void *ctx) { return app_rx_playout_get(self(ctx)->app); }
+
+static bool rx_playout_set(void *ctx, uint8_t bits)
+{
+    struct app *app = self(ctx)->app;
+
+    app_rx_playout_set(app, bits);
+    return !app->flash.read_only && app_options_save(app);
+}
+
 static bool audio_off_set(void *ctx, bool off)
 {
     struct app *app = self(ctx)->app;
@@ -402,4 +416,6 @@ void port_web_env_fill(struct web_env *env, struct port_web_ctx *ctx)
     env->ts590_pass_set = ts590_pass_set;
     env->audio_off_get = audio_off_get;
     env->audio_off_set = audio_off_set;
+    env->rx_playout_get = rx_playout_get;
+    env->rx_playout_set = rx_playout_set;
 }

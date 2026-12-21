@@ -24,6 +24,11 @@ enum {
     RTP_LONG_GAP_MS = 500,      /* stats: an arrival gap above this inside a continuous stream counts as a long gap */
     RTP_DELAY_WINDOW_MS = 2000, /* stats: the delay baseline is the lowest transit time of the last one to two windows */
     RTP_LOST_WINDOW = 32,       /* stats: a packet counted lost that arrives at most this far behind is taken off rx_lost */
+    RTP_GAP_FILL_MS = 60,       /* smooth playout: longer gaps restart playout */
+    RTP_ADAPT_WINDOW_MS = 2000, /* adaptive delay: the buffer level is judged by its lowest value in each window */
+    RTP_ADAPT_RUN = 5,          /* adaptive delay: windows in a row off target before one packet is dropped or repeated */
+    RTP_ADAPT_CALM_RUN = 10,    /* adaptive delay: windows of playout without late packets or underruns before the target drops */
+    RTP_LEVEL_UNSET = 0xff,     /* adaptive delay: no packet boundary in the window */
     RTP_QUEUE_MIN_UNSET = 0xff  /* queue_min before any playout occurred */
 };
 
@@ -90,11 +95,20 @@ struct rtp_pkt {
     uint8_t data[RTP_PKT_MAX];
     uint16_t len;
     bool in_use;
+    uint8_t gap_limit;   /* max missing packets to fill before this frame, computed outside the interrupt */
 };
 
 struct rtp_frame {
     const uint8_t *data;
     uint16_t len;
+    bool splice;   /* adaptive delay: this frame does not continue the one before (a repeat, or a packet was dropped) */
+};
+
+/* What the audio interrupt plays next (rtp_playout_next). */
+enum rtp_play {
+    RTP_PLAY_NONE = 0,   /* nothing: the queue is empty or still filling to the start level */
+    RTP_PLAY_FRAME,      /* the frame in `out` */
+    RTP_PLAY_GAP         /* smooth playout: one packet's time of silence in place of a missing packet; `out` is not set */
 };
 
 /* Receive and playout statistics (instrumentation only: nothing here changes what is queued or played). A stream is
@@ -112,6 +126,10 @@ struct rtp_stats {
     uint32_t rx_long_gap;       /* continuous packets that arrived more than RTP_LONG_GAP_MS after the one before */
     uint32_t rx_underrun;       /* the queue ran empty while the stream went on (empty at the end of a burst is not counted) */
     uint32_t rx_main_stall;     /* the audio interrupt asked again before the main loop popped the frame: a frame replayed */
+    uint32_t rx_concealed;      /* gap packet periods scheduled for noise fill */
+    uint32_t rx_gap_filled;     /* smooth playout: packet times played as silence for a missing packet */
+    uint32_t rx_adapt_drop;     /* adaptive delay: packets dropped to shorten the delay */
+    uint32_t rx_adapt_repeat;   /* adaptive delay: packets played twice to lengthen it */
     uint32_t delay_cur_ms;      /* transit time of the newest continuous packet above the baseline (RTP_DELAY_WINDOW_MS) */
     uint32_t delay_max_ms;      /* highest delay_cur_ms */
     uint16_t rx_frames;         /* sample frames per packet of the current burst */
@@ -132,6 +150,26 @@ struct rtp {
     uint8_t tos;
     uint8_t jitter_depth;
     uint8_t jitter_start;
+    bool smooth;          /* smooth playout for this call */
+    bool conceal, conceal_next; /* noise fill on short gaps */
+    bool smooth_next;     /* smooth playout for the next call */
+    bool adapt, adapt_next;     /* adaptive delay for this call and for the next one */
+
+    /* Adaptive delay. jitter_start stays the configured value (PTT release hold, SDP); playout starts at `target`. None of
+     * this is statistics: rtp_stats_reset leaves it alone. */
+    uint8_t target;             /* buffer level in packets that playout starts at and holds; jitter_start without the option */
+    uint8_t ctl_floor;          /* lowest target the calm windows return to: jitter_start, raised by an underrun */
+    int8_t adjust;              /* set by the main loop, done by the interrupt: -1 drop one packet, +1 play one twice */
+    uint8_t ctl_level_min;      /* interrupt: lowest packet times queued after the one playing, since the main loop's last look */
+    bool ctl_drained;           /* interrupt: the queue ran empty during playout */
+    bool ctl_underrun;          /* interrupt: playout restarted on the same continuous stream after running empty */
+    bool ctl_rebuffered;        /* interrupt: playout restarted (any reason) */
+    bool ctl_late;              /* main loop: a packet arrived after its time was played as a gap */
+    bool ctl_disturbed;         /* main loop: the target was raised in the current window */
+    uint16_t ctl_gap_mask;      /* interrupt: bit k set = sequence last_seq - k was played as a gap */
+    uint32_t ctl_window_ms;     /* main loop: start of the current window */
+    bool ctl_window_valid;
+    uint8_t ctl_high_run, ctl_low_run, ctl_calm_run;
 
     uint32_t tx_ts;
     uint8_t hold;
@@ -154,7 +192,8 @@ struct rtp {
     uint8_t rx_activity;
     uint8_t rx_timeout;
 
-    /* Statistics. The audio interrupt writes stats.rx_main_stall, play_min and play_drained; the main loop the rest. */
+    /* Statistics. The audio interrupt writes stats.rx_main_stall, rx_gap_filled, rx_concealed, rx_adapt_drop,
+     * rx_adapt_repeat, play_min and play_drained; the main loop the rest. */
     struct rtp_stats stats;
     bool play_drained;          /* playout found the queue empty after playing; classified at the next packet */
     uint8_t play_min;           /* lowest queue length at playout since the last classified packet */
@@ -176,6 +215,28 @@ uint8_t rtp_set_jitter_depth(struct rtp *r, uint8_t depth);   /* 1..16 */
 uint8_t rtp_set_jitter_start(struct rtp *r, uint8_t start);   /* 1..15 and < depth */
 void rtp_set_tos(struct rtp *r, uint8_t tos);                 /* socket TOS byte = tos << 2 */
 uint32_t rtp_jitter_delay_ms(const struct rtp *r, uint8_t packet_ms);
+/* Packets of received audio the radio's PTT release hold must cover: the configured delay, or with adaptive delay (on, or
+ * on for the next call) the highest target, so a raised target does not cut off the end of a transmission. The program
+ * modes copy the hold when they start, so it cannot follow the live target. */
+uint8_t rtp_ptt_hold_packets(const struct rtp *r);
+/* OpenRRC option (not in v2.95), off by default: smooth playout. A packet missing in a continuous stream is played as one
+ * packet of silence instead of being skipped, so a loss no longer shortens the queue for good; the late check also covers
+ * an empty queue (same SSRC); the audio interrupt frees played frames itself (no replays when the main loop is late); the
+ * audio mixer ramps the output down to silence and back up instead of stepping. Nothing sent changes. Applied by the next
+ * successful rtp_enable(). */
+void rtp_set_smooth_playout(struct rtp *r, bool on);
+/* Noise fill also enables the smooth playout engine for the next call. */
+void rtp_set_concealment(struct rtp *r, bool on);
+/* OpenRRC option, off by default: adaptive delay, on the smooth playout engine (it turns that on). Playout starts at the
+ * configured delay and holds the buffer there: a level that stays a whole packet high for RTP_ADAPT_RUN windows (clock drift,
+ * or a shorter network path) drops one packet, one that stays low (drift the other way, or a longer path) plays one packet
+ * twice. A short stall lowers the level for about one window and changes nothing. A packet that comes after its time was
+ * played as a gap, or an underrun inside a stream, raises the target by one packet at once (up to the buffer size minus one);
+ * RTP_ADAPT_CALM_RUN calm windows lower it again by one, never below the configured delay or a target an underrun set. The
+ * configured delay (rtp_jitter_delay_ms, SDP) does not change; the PTT release hold covers the highest target
+ * (rtp_ptt_hold_packets). Applied by the next successful rtp_enable(). */
+void rtp_set_adaptive_delay(struct rtp *r, bool on);
+static inline bool rtp_smooth_playout(const struct rtp *r) { return r->smooth; }
 uint16_t rtp_tx_port(const struct rtp *r);
 uint16_t rtp_local_port(const struct rtp *r);
 /* The "RTP counter" of the status page: set to RTP_RX_TIMEOUT_TICKS by every accepted frame, counted down once a second,
@@ -193,15 +254,17 @@ void rtp_disable(struct rtp *r);
 bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
                  const uint8_t *data, size_t len);
 
-/* Next frame to play, or false. The frame stays valid until the second rtp_send() after this
- * call; repeated calls without rtp_send() return the same frame. */
-bool rtp_playout_next(struct rtp *r, struct rtp_frame *out);
+/* What to play next. Without smooth playout a frame stays valid until the second rtp_send() after this call, and a call
+ * before rtp_send() has popped the frame plays it again. With smooth playout this call frees the frame before: a frame
+ * stays valid until the second call after it. RTP_PLAY_GAP takes one packet period and plays no queued frame. */
+enum rtp_play rtp_playout_next(struct rtp *r, struct rtp_frame *out);
 
 /* Buffer for the next outgoing frame; the audio producer fills bytes 1..3 (payload type,
  * sequence), 12..15 and the data from byte 16. The previous buffer is released for sending. */
 uint8_t *rtp_tx_acquire(struct rtp *r);
 
-/* Main loop step: pops a played frame and sends the frame released by rtp_tx_acquire(). */
+/* Main loop step: pops a played frame (not with smooth playout: rtp_playout_next does) and sends the frame released by
+ * rtp_tx_acquire(). */
 void rtp_send(struct rtp *r);
 
 /* Decrement the keep-alive hold counter (once per console tick). */

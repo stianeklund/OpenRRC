@@ -899,6 +899,44 @@ static void put_audio_stream(struct html_sink *out, const struct web_snapshot *s
                        "};\n</script>\n");
 }
 
+/* OpenRRC receive playout options (not in v2.95), under the Audio page's settings form, right after its last section
+ * (Transport tuning, with the jitter buffer). One ON/OFF button each, like the I/O page outputs: a click saves all three to
+ * the OpenRRC options record (POST /rx-playout, "rx=" and three digits). They take effect on the next call. The script sits
+ * in a block of its own, so its `act` does not clash with the one of the audio stream form. */
+static void put_rx_playout(struct html_sink *out, const struct web_snapshot *snap)
+{
+    static const struct {
+        uint8_t bit;
+        const char *label;
+    } ROWS[] = {{WEB_RX_SMOOTH, "Smooth playout"}, {WEB_RX_CONCEAL, "Loss concealment"}, {WEB_RX_ADAPT, "Adaptive delay"}};
+
+    html_sink_put(out, "<h2>Receive playout</h2>\n<form id=\"rx\"><table border=\"0\">");
+    for (size_t i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) {
+        const bool on = (snap->rx_playout & ROWS[i].bit) != 0;
+        html_sink_printf(out, "<tr><td>%s</td><td><input type=\"submit\" data-rx=\"%u\" value=\"%s\" class=\"%s\"></td></tr>",
+                         ROWS[i].label, (unsigned)ROWS[i].bit, on ? "ON" : "OFF", on ? "ok" : "bad");
+    }
+    html_sink_put(out, "</table><span id=\"rx-r\" role=\"status\"></span>"
+                       "<p class=\"sub\">Smooth playout keeps the timing when a packet is missing. Loss concealment fills short "
+                       "gaps with quiet noise. Adaptive delay starts at the jitter delay above and follows the link. The last two "
+                       "include smooth playout. A click saves; it applies from the next call.</p></form>\n<script>{\n");
+    html_sink_put(out, ACTION_JS);
+    html_sink_put(out, "const f = document.getElementById('rx'), r = document.getElementById('rx-r');\n"
+                       "const bs = [...f.querySelectorAll('input[data-rx]')];\n"
+                       "const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
+                       "f.onsubmit = async (e) => {\n"
+                       "  e.preventDefault();\n"
+                       "  if (!e.submitter) return;\n"
+                       "  const v = bs.reduce((a, b) => b.value === 'ON' ? a | +b.dataset.rx : a, 0) ^ +e.submitter.dataset.rx;\n"
+                       "  try {\n"
+                       "    const s = (await act('/rx-playout', 'rx-playout', 'rx=' + [1, 2, 4].map((k) => v & k ? 1 : 0).join(''))).status;\n"
+                       "    if (s !== 200 && s !== 202) return say('Error: not applied. Log in again and retry.', true);\n"
+                       "    for (const b of bs) { const on = (v & +b.dataset.rx) !== 0; b.value = on ? 'ON' : 'OFF'; b.className = on ? 'ok' : 'bad'; }\n"
+                       "    say(s === 200 ? 'Saved. Applies from the next call.' : 'Applied, but not saved: it is lost at the next restart.');\n"
+                       "  } catch (_) { say('Error: connection lost.', true); }\n"
+                       "};\n}</script>\n");
+}
+
 /* True if the field is on the page for this unit: the unit's audience and hardware, and the login rule for the web accounts. */
 static bool field_shown(const struct web_snapshot *snap, enum settings_id id)
 {
@@ -1002,6 +1040,8 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
     }
     if (page == WEB_PAGE_RADIO)
         put_device_role(out, snap);   /* its own form: the role is saved by a script POST and restarts the unit */
+    if (page == WEB_PAGE_AUDIO && snap->rx_playout != WEB_RX_PLAYOUT_NONE)
+        put_rx_playout(out, snap);    /* its own form, below Transport tuning: the OpenRRC options record */
     if (page == WEB_PAGE_NETWORK) {
         html_sink_put(out, "</body>\r\n");
     }

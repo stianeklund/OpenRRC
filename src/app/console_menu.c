@@ -13,7 +13,8 @@ static const struct console_prompt REG_PROMPTS[] = {{"\nreg [hex] : ", 3}, {"dat
  * 0x80 | slot = enum console_state; TAB pads to CONSOLE_PAGE_COL2, VT to CONSOLE_PAGE_TITLE_RIGHT. */
 
 _Static_assert(CONSOLE_STATE_AUDIO_MODE == 0x13 && CONSOLE_STATE_PANEL == 0x16 && CONSOLE_STATE_RTS_CTS == 0x1d &&
-                   CONSOLE_STATE_CTRL_FILTER == 0x24 && CONSOLE_STATE_COUNT == 0x26 && CONSOLE_STATE_AUDIO_STREAM == 0x25,
+                   CONSOLE_STATE_CTRL_FILTER == 0x24 && CONSOLE_STATE_AUDIO_STREAM == 0x25 && CONSOLE_STATE_SMOOTH_PLAYOUT == 0x26 &&
+                   CONSOLE_STATE_CONCEALMENT == 0x27 && CONSOLE_STATE_ADAPTIVE_DELAY == 0x28,
                "page templates hold these slot numbers (generated layout)");
 
 static const char PAGE_ROOT[] =
@@ -42,7 +43,9 @@ static const char PAGE_AUDIO[] =
     "  3  rtp loopback\t 7  tone remote\n"
     "\t 8  tone off\n"
     "  g  levels  " "\x94" "\t r  rtp stats\n"
-    "\t c  clear rtp stats\n"
+    "  p  smooth RTP  " "\xa6" "\t c  clear rtp stats\n"
+    "  n  loss concealment " "\xa7" "\t s  save options\n"
+    "  j  adaptive delay  " "\xa8" "\n"
     "\x80" "\n"
     "\x81" "\n";
 
@@ -214,6 +217,10 @@ static const struct console_item AUDIO_ITEMS[] = {
     KEY('g', CONSOLE_ACTION_AUDIO_SHOW_LEVELS, true),
     PAIR('r', 'R', CONSOLE_ACTION_AUDIO_RTP_STATS, true),
     PAIR('c', 'C', CONSOLE_ACTION_AUDIO_RTP_STATS_RESET, true),
+    KEY('p', CONSOLE_ACTION_AUDIO_SMOOTH_PLAYOUT, false),
+    KEY('n', CONSOLE_ACTION_AUDIO_CONCEALMENT, false),
+    KEY('j', CONSOLE_ACTION_AUDIO_ADAPTIVE_DELAY, false),
+    KEY('s', CONSOLE_ACTION_AUDIO_OPTIONS_SAVE, false),
 };
 
 static const struct console_item CODEC_ITEMS[] = {

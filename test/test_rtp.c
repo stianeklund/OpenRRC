@@ -126,7 +126,7 @@ static bool rx(uint16_t seq)
 static int play_seq(void)
 {
     struct rtp_frame f;
-    if (!rtp_playout_next(&rtp, &f))
+    if (rtp_playout_next(&rtp, &f) != RTP_PLAY_FRAME)
         return -1;
     int s = (f.data[2] << 8) | f.data[3];
     rtp_send(&rtp);
@@ -380,13 +380,13 @@ static void playout_repeats_without_send(void)
     setup();
     enable();
     rx(1); rx(2); rx(3);
-    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
     CHECK_EQ_INT(1, f.data[3]);
-    CHECK(rtp_playout_next(&rtp, &f));  /* not removed until rtp_send() */
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));  /* not removed until rtp_send() */
     CHECK_EQ_INT(1, f.data[3]);
     CHECK_EQ_INT(40, f.len);
     rtp_send(&rtp);
-    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
     CHECK_EQ_INT(2, f.data[3]);
 }
 
@@ -839,7 +839,7 @@ static uint8_t *tick_buffer;
 static void tick_play(void)
 {
     struct rtp_frame f;
-    tick_played = rtp_playout_next(&rtp, &f) ? (f.data[2] << 8) | f.data[3] : -1;
+    tick_played = rtp_playout_next(&rtp, &f) == RTP_PLAY_FRAME ? (f.data[2] << 8) | f.data[3] : -1;
 }
 
 static void tick_acquire_b2(void)
@@ -862,7 +862,7 @@ static void lock_tick_during_pop_plays_each_frame_once(void)
     enable();
     for (uint16_t s = 1; s <= 4; ++s)    /* jitter depth 4 */
         CHECK(rx(s));
-    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
     CHECK_EQ_INT(1, f.data[3]);
     tick_played = -2;
     fk.tick_on_lock = tick_play;
@@ -1104,19 +1104,19 @@ static void stats_overflow_underrun_and_main_stall(void)
     /* Queue is full (depth 4): seq 5 overflows, seq 6 after popping 1 must NOT count as lost. */
     CHECK(!rx_ex(100, 5, 5u * 160u, 160, 1));
     /* Two playout calls without rtp_send() -> 1 main stall. */
-    CHECK(rtp_playout_next(&rtp, &f));
-    CHECK(rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
     rtp_send(&rtp);
     fk.now_ms += 20;
     CHECK(rx_ex(100, 6, 6u * 160u, 160, 1));
 
     /* Drain the queue and poll twice while empty: one drain, not yet classified. */
     for (int i = 0; i < 4; ++i) {
-        CHECK(rtp_playout_next(&rtp, &f));
+        CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
         rtp_send(&rtp);
     }
-    CHECK(!rtp_playout_next(&rtp, &f));
-    CHECK(!rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(RTP_PLAY_NONE, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(RTP_PLAY_NONE, rtp_playout_next(&rtp, &f));
 
     rtp_stats_snapshot(&rtp, &st);
     CHECK_EQ_INT(1, st.rx_overflow);
@@ -1446,6 +1446,401 @@ static void late_check_waits_for_first_playout(void)
     CHECK_EQ_INT(995, play_seq());
 }
 
+/* Smooth playout: the audio interrupt frees each frame itself, so playout goes on while the main loop is stalled. */
+static void smooth_interrupt_pops_without_the_main_loop(void)
+{
+    struct rtp_frame f;
+
+    setup();
+    rtp_set_smooth_playout(&rtp, true);
+    rtp_set_jitter_depth(&rtp, 8);
+    rtp_set_jitter_start(&rtp, 2);
+    enable();
+    for (uint16_t s = 1; s <= 5; ++s)
+        CHECK(rx_at(s * 20u, s, (uint32_t)s * 160u));
+    for (uint16_t s = 1; s <= 5; ++s) {
+        CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+        CHECK_EQ_INT(s, f.data[3]);
+    }
+    CHECK_EQ_INT(RTP_PLAY_NONE, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(0, stats().rx_main_stall);
+    rtp_send(&rtp);                      /* pops nothing more */
+    CHECK_EQ_INT(0, rtp.queue_len);
+    unsigned used = 0;
+    for (int i = 0; i < RTP_SLOTS; ++i)
+        used += rtp.pool[i].in_use ? 1u : 0u;
+    CHECK_EQ_INT(1, used);               /* only the frame played last, in slot 0 */
+    CHECK(rx_at(200, 6, 960));           /* the next call of the stream refills */
+    CHECK(rx_at(220, 7, 1120));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(6, f.data[3]);
+}
+
+static void smooth_gap_wrap_and_late_reorder(void)
+{
+    struct rtp_frame f;
+
+    setup();
+    rtp_set_smooth_playout(&rtp, true);
+    rtp_set_jitter_start(&rtp, 2);
+    enable();
+    CHECK(rx_at(0, 65535, UINT32_MAX - 159u));
+    CHECK(rx_at(60, 2, 320));  /* two missing packets, across both sequence and timestamp wrap */
+    CHECK_EQ_INT(65535, play_seq());
+    rtp_stats_reset(&rtp);
+    CHECK_EQ_INT(RTP_PLAY_GAP, rtp_playout_next(&rtp, &f));
+    rtp_send(&rtp);
+    CHECK_EQ_INT(1, rtp.queue_len);
+    CHECK(!rx_at(65, 0, 0));   /* its turn has passed */
+    CHECK(rx_at(66, 1, 160));  /* still in time */
+    CHECK_EQ_INT(1, play_seq());
+    CHECK_EQ_INT(2, play_seq());
+    CHECK_EQ_INT(1, stats().rx_gap_filled);
+    CHECK_EQ_INT(1, stats().rx_late);
+}
+
+static void smooth_large_gap_and_dtx_rebuffer(void)
+{
+    struct rtp_frame f;
+
+    setup();
+    rtp_set_smooth_playout(&rtp, true);
+    rtp_set_jitter_start(&rtp, 2);
+    enable();
+    CHECK(rx_at(0, 10, 1600));
+    CHECK(rx_at(100, 15, 2400));   /* four missing packets: 80 ms > cap */
+    CHECK_EQ_INT(10, play_seq());
+    CHECK_EQ_INT(RTP_PLAY_NONE, rtp_playout_next(&rtp, &f));
+    CHECK(rx_at(120, 16, 2560));
+    CHECK_EQ_INT(15, play_seq());
+    CHECK_EQ_INT(16, play_seq());
+    CHECK(rx_at(1000, 18, 2720));  /* short sequence gap, but keep-alive timestamp step */
+    CHECK_EQ_INT(RTP_PLAY_NONE, rtp_playout_next(&rtp, &f));
+    CHECK(rx_at(1020, 19, 2880));
+    CHECK_EQ_INT(18, play_seq());
+    CHECK_EQ_INT(19, play_seq());
+    CHECK_EQ_INT(0, stats().rx_gap_filled);
+}
+
+static void smooth_new_ssrc_keeps_the_in_flight_packet(void)
+{
+    struct rtp_frame f;
+
+    setup();
+    rtp_set_smooth_playout(&rtp, true);
+    rtp_set_jitter_start(&rtp, 2);
+    enable();
+    for (uint16_t s = 20; s <= 23; ++s)
+        CHECK(rx_at(s, s, (uint32_t)s * 160u));
+    CHECK_EQ_INT(RTP_PLAY_FRAME, rtp_playout_next(&rtp, &f));
+    CHECK_EQ_INT(20, f.data[3]);
+    CHECK(rx_ex(100, 20, 160, 160, 2));  /* same sequence, new SSRC, full queue */
+    CHECK_EQ_INT(2, rtp.queue_len);
+    CHECK_EQ_INT(1, f.data[11]);          /* mixer still owns the old packet */
+    rtp_send(&rtp);
+    CHECK_EQ_INT(RTP_PLAY_NONE, rtp_playout_next(&rtp, &f));
+    CHECK(rx_ex(100, 21, 320, 160, 2));
+    CHECK_EQ_INT(20, play_seq());
+    CHECK_EQ_INT(21, play_seq());
+    CHECK(!rx_ex(100, 20, 160, 160, 2)); /* late even with an empty queue */
+    CHECK_EQ_INT(1, stats().rx_late);
+}
+
+
+/* ---- Adaptive delay: a link model ----
+ * Time runs in 1 ms steps. Packet i (seq 1000 + i, 20 ms at 8 kHz) leaves the sender at i * send_us and arrives extra(i) us
+ * later (up to 64 packets out of order). The receiver plays one packet time every 20 ms and polls again after 1 ms while
+ * it has nothing (the mixer's smooth mode). A pause after packet `pause_after` starts a new burst (timestamp jump). */
+struct link {
+    unsigned packets;
+    uint32_t send_us;
+    uint32_t (*extra)(unsigned i);
+    uint8_t start, depth;
+    unsigned stats_reset_every;   /* 0 = never */
+    unsigned pause_after;         /* 0 = no pause */
+};
+
+struct link_result {
+    unsigned frames, gaps, repeats, drops, silent_after_start;
+    uint8_t target_max;
+    bool order_ok;
+    uint32_t trace;               /* what played, to compare runs */
+};
+
+static uint32_t extra_none(unsigned i) { (void)i; return 0; }
+
+enum { LINK_PACKETS_MAX = 8000, LINK_REORDER = 64 };
+
+static void link_run(const struct link *l, struct link_result *res)
+{
+    static bool arrived[LINK_PACKETS_MAX];
+    struct rtp_frame f;
+    unsigned next = 0, delivered = 0, gaps_since = 0;
+    uint32_t next_play = 0;
+    int last = -1;
+    bool started = false, restarted = false;
+
+    setup();
+    rtp_set_adaptive_delay(&rtp, true);
+    rtp_set_jitter_depth(&rtp, l->depth);
+    rtp_set_jitter_start(&rtp, l->start);
+    enable();
+    memset(res, 0, sizeof *res);
+    memset(arrived, 0, sizeof arrived);
+    CHECK(l->packets <= LINK_PACKETS_MAX);
+    res->order_ok = true;
+    res->target_max = rtp.target;
+    const uint32_t pause_us = 1000000u;
+    const uint32_t end_ms = (uint32_t)(((uint64_t)l->packets * l->send_us + pause_us) / 1000u) + 1000u;
+    for (uint32_t t = 0; t < end_ms; ++t) {
+        for (unsigned i = next; i < l->packets && i < next + LINK_REORDER; ++i) {
+            const bool paused = l->pause_after != 0 && i > l->pause_after;
+            const uint64_t at_us = (uint64_t)i * l->send_us + l->extra(i) + (paused ? pause_us : 0u);
+            if (arrived[i] || at_us / 1000u > t)
+                continue;
+            fk.now_ms = t;
+            (void)rx_ex(100, (uint16_t)(1000u + i), (uint32_t)i * 160u + (paused ? 80000u : 0u), 160, 1);
+            arrived[i] = true;
+            ++delivered;
+            if (l->stats_reset_every != 0 && delivered % l->stats_reset_every == 0)
+                rtp_stats_reset(&rtp);
+        }
+        while (next < l->packets && arrived[next])
+            ++next;
+        if (rtp.target > res->target_max)
+            res->target_max = rtp.target;
+        if (t < next_play)
+            continue;
+        const enum rtp_play p = rtp_playout_next(&rtp, &f);
+        res->trace = res->trace * 31u + (uint32_t)p;
+        if (p == RTP_PLAY_NONE) {
+            next_play = t + 1u;
+            if (started && next < l->packets)
+                ++res->silent_after_start;
+            restarted = true;
+            continue;
+        }
+        next_play = t + 20u;
+        if (p == RTP_PLAY_GAP) {
+            ++res->gaps;
+            ++gaps_since;
+            continue;
+        }
+        const int seq = (f.data[2] << 8) | f.data[3];
+        res->trace = res->trace * 31u + (uint32_t)seq;
+        ++res->frames;
+        if (f.splice && seq == last) {
+            ++res->repeats;
+        } else if (f.splice) {
+            ++res->drops;
+            if (!restarted && seq != last + 2 + (int)gaps_since)
+                res->order_ok = false;
+        } else if (started && !restarted && seq != last + 1 + (int)gaps_since) {
+            res->order_ok = false;
+        }
+        started = true;
+        restarted = false;
+        gaps_since = 0;
+        last = seq;
+    }
+}
+
+static void adapt_steady_link_changes_nothing(void)
+{
+    const struct link l = {3000, 20000, extra_none, 4, 10, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK_EQ_INT(3000, res.frames);
+    CHECK_EQ_INT(0, res.repeats + res.drops + res.gaps);
+    CHECK_EQ_INT(4, res.target_max);
+    CHECK_EQ_INT(0, stats().rx_underrun);
+}
+
+/* Packets 500 and 501 are held up 40 ms and arrive together with 502: the level dips for one window only. */
+static uint32_t extra_stall(unsigned i) { return i >= 500 && i < 502 ? (502u - i) * 20000u : 0u; }
+
+static void adapt_short_stall_is_not_drift(void)
+{
+    const struct link l = {3000, 20000, extra_stall, 4, 10, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK_EQ_INT(0, res.repeats + res.drops + res.gaps + res.silent_after_start);
+    CHECK_EQ_INT(4, res.target_max);
+    CHECK_EQ_INT(4, rtp.target);
+}
+
+/* The sender's clock runs 0.1 % fast (6 packets in 2 min): packets are dropped, the queue never fills up. */
+static void adapt_drift_fast_sender_drops(void)
+{
+    const struct link l = {6000, 19980, extra_none, 4, 10, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK(res.drops >= 4 && res.drops <= 6);
+    CHECK_EQ_INT(0, res.repeats + res.gaps + res.silent_after_start);
+    CHECK_EQ_INT(0, stats().rx_overflow);
+    CHECK_EQ_INT(4, res.target_max);
+    CHECK(stats().queue_max <= 6);
+}
+
+/* 0.1 % slow: packets are played twice before the queue runs empty. */
+static void adapt_drift_slow_sender_repeats(void)
+{
+    const struct link l = {6000, 20020, extra_none, 4, 10, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK(res.repeats >= 3 && res.repeats <= 6);
+    CHECK_EQ_INT(0, res.drops + res.gaps + res.silent_after_start);
+    CHECK_EQ_INT(0, stats().rx_underrun);
+    CHECK_EQ_INT(4, res.target_max);
+}
+
+/* Clearing the statistics (console c) does not change what is played. */
+static void adapt_ignores_stats_reset(void)
+{
+    struct link l = {3000, 19980, extra_stall, 4, 10, 0, 0};
+    struct link_result a, b;
+
+    link_run(&l, &a);
+    l.stats_reset_every = 37;
+    link_run(&l, &b);
+    CHECK(a.drops > 0);
+    CHECK_EQ_INT((int)a.trace, (int)b.trace);
+    CHECK_EQ_INT(a.drops, b.drops);
+}
+
+/* Packet 300 comes 50 ms late, after its time was played as a gap: the target goes up by one at once, and back down after
+ * the calm windows. */
+static uint32_t extra_one_late(unsigned i) { return i == 300 ? 50000u : 0u; }
+
+static void adapt_late_packet_raises_then_calm_lowers(void)
+{
+    const struct link l = {3000, 20000, extra_one_late, 2, 8, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK_EQ_INT(1, res.gaps);
+    CHECK_EQ_INT(1, stats().rx_late);
+    CHECK_EQ_INT(3, res.target_max);
+    CHECK_EQ_INT(1, res.repeats);
+    CHECK_EQ_INT(1, res.drops);
+    CHECK_EQ_INT(2, rtp.target);
+    CHECK_EQ_INT(0, res.silent_after_start);
+}
+
+/* Packets 300-304 are held up 100 ms: the queue runs empty (an underrun on the same stream), the target goes up. */
+static uint32_t extra_long_stall(unsigned i) { return i >= 300 && i < 305 ? (305u - i) * 20000u : 0u; }
+
+static void adapt_underrun_raises_target(void)
+{
+    const struct link l = {1000, 20000, extra_long_stall, 2, 8, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK(res.silent_after_start > 0);
+    CHECK_EQ_INT(1, stats().rx_underrun);
+    CHECK_EQ_INT(3, res.target_max);
+    CHECK_EQ_INT(3, rtp.target);       /* not yet calm for long enough */
+    CHECK_EQ_INT(0, res.repeats);      /* the burst after the stall filled the queue already */
+    CHECK(res.drops >= 1);             /* and the surplus goes */
+}
+
+/* A new burst (timestamp jump, a PTT pause) restarts playout but is no underrun. */
+static void adapt_new_burst_is_not_an_underrun(void)
+{
+    const struct link l = {1000, 20000, extra_none, 2, 8, 0, 500};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.silent_after_start > 0);
+    CHECK_EQ_INT(2, res.target_max);
+    CHECK_EQ_INT(0, res.repeats + res.drops);
+    CHECK_EQ_INT(1, stats().rx_resync);
+}
+
+/* The target stops one below the buffer size; the configured delay (PTT release hold) never moves. */
+static uint32_t extra_many_late(unsigned i) { return i % 200 == 100 ? 120000u : 0u; }
+
+static void adapt_target_is_bounded(void)
+{
+    const struct link l = {2000, 20000, extra_many_late, 2, 4, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK_EQ_INT(3, res.target_max);
+    CHECK_EQ_INT(2, rtp.jitter_start);
+    CHECK_EQ_INT(40, (int)rtp_jitter_delay_ms(&rtp, 20));
+    CHECK_EQ_INT(3, rtp_ptt_hold_packets(&rtp));     /* the PTT release hold covers the highest target */
+    setup();
+    rtp_set_jitter_depth(&rtp, 4);
+    rtp_set_jitter_start(&rtp, 2);
+    CHECK_EQ_INT(2, rtp_ptt_hold_packets(&rtp));     /* without the option: the configured delay */
+}
+
+/* Delay 2, sender 0.1 % slow: the level has no room below its band, so the first shortfall is an underrun. Its target
+ * stays for the call and repeats take over; no second underrun. */
+static void adapt_slow_drift_at_small_delay_underruns_once(void)
+{
+    const struct link l = {6000, 20020, extra_none, 2, 8, 0, 0};
+    struct link_result res;
+
+    link_run(&l, &res);
+    CHECK(res.order_ok);
+    CHECK_EQ_INT(1, stats().rx_underrun);
+    CHECK_EQ_INT(3, rtp.target);
+    CHECK_EQ_INT(3, res.target_max);
+    CHECK(res.repeats >= 2);
+    CHECK_EQ_INT(0, res.drops);
+}
+
+/* A packet that comes after its time was played as a gap raises the target once; a second copy of it does not. */
+static void adapt_late_duplicate_raises_once(void)
+{
+    struct rtp_frame f;
+
+    setup();
+    rtp_set_adaptive_delay(&rtp, true);
+    rtp_set_jitter_depth(&rtp, 8);
+    rtp_set_jitter_start(&rtp, 2);
+    enable();
+    CHECK(rx_at(0, 100, 0));
+    CHECK(rx_at(20, 101, 160));
+    CHECK(rx_at(60, 103, 480));
+    CHECK_EQ_INT(100, play_seq());
+    CHECK_EQ_INT(101, play_seq());
+    CHECK_EQ_INT(RTP_PLAY_GAP, rtp_playout_next(&rtp, &f));   /* 102 */
+    CHECK(!rx_at(70, 102, 320));
+    CHECK_EQ_INT(3, rtp.target);
+    CHECK(!rx_at(71, 102, 320));   /* a network duplicate */
+    CHECK_EQ_INT(3, rtp.target);
+    CHECK_EQ_INT(2, stats().rx_late);
+}
+
+/* SDP makes the buffer smaller during a call: the target follows at once, so playout does not wait for a level the queue
+ * cannot hold. */
+static void adapt_target_follows_a_smaller_buffer(void)
+{
+    setup();
+    rtp_set_adaptive_delay(&rtp, true);
+    rtp_set_jitter_depth(&rtp, 8);
+    rtp_set_jitter_start(&rtp, 2);
+    enable();
+    rtp.target = 7;   /* raised by late packets earlier in the call */
+    CHECK_EQ_INT(4, rtp_set_jitter_depth(&rtp, 4));
+    CHECK_EQ_INT(3, rtp.target);
+    for (uint16_t i = 0; i < 3; ++i)
+        CHECK(rx_at(i * 20u, (uint16_t)(100u + i), i * 160u));
+    CHECK_EQ_INT(100, play_seq());
+}
+
 int main(void)
 {
     RUN(defaults_and_setters);
@@ -1501,5 +1896,21 @@ int main(void)
     RUN(stats_format_change_is_a_resync);
     RUN(stats_not_counted_while_audio_off);
     RUN(late_check_waits_for_first_playout);
+    RUN(smooth_interrupt_pops_without_the_main_loop);
+    RUN(smooth_gap_wrap_and_late_reorder);
+    RUN(smooth_large_gap_and_dtx_rebuffer);
+    RUN(smooth_new_ssrc_keeps_the_in_flight_packet);
+    RUN(adapt_steady_link_changes_nothing);
+    RUN(adapt_short_stall_is_not_drift);
+    RUN(adapt_drift_fast_sender_drops);
+    RUN(adapt_drift_slow_sender_repeats);
+    RUN(adapt_ignores_stats_reset);
+    RUN(adapt_late_packet_raises_then_calm_lowers);
+    RUN(adapt_underrun_raises_target);
+    RUN(adapt_new_burst_is_not_an_underrun);
+    RUN(adapt_target_is_bounded);
+    RUN(adapt_slow_drift_at_small_delay_underruns_once);
+    RUN(adapt_late_duplicate_raises_once);
+    RUN(adapt_target_follows_a_smaller_buffer);
     return test_report("rtp");
 }
