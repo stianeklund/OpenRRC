@@ -17,6 +17,11 @@ void port_watchdog_feed(void);
  * interrupt checks it: in a handler nothing else runs (no IRQ nesting), so such a wait never ends. */
 bool port_in_interrupt(void);
 
+/* Mask IRQ and FIQ in the CPU (CPSR I and F) and return the previous CPSR. The restore writes that value back, so a caller that
+ * runs in IRQ mode stays masked. For short register sequences that no interrupt may enter. */
+uint32_t port_cpu_irq_fiq_mask(void);
+void port_cpu_irq_fiq_restore(uint32_t cpsr);
+
 /* Live values for the system report and the Info page: RSID (boot clears it, so it reads 0 until a new reset cause is
  * latched), WDMOD, and the battery-RAM word that holds the reason of the last software reset. */
 struct port_reset_registers {

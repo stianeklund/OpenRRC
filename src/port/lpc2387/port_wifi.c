@@ -79,10 +79,7 @@ static void bus_lock(void *ctx, bool locked)
     const uint32_t usb = 1u << PORT_IRQ_USB;
 
     if (locked) {
-        w->usb_masked = (reg_read(R_VIC_IntEnable) & usb) != 0;
-        if (w->usb_masked) {
-            reg_write(R_VIC_IntEnClr, usb);
-        }
+        w->usb_masked = port_vic_disable(usb) != 0;
     } else if (w->usb_masked) {
         w->usb_masked = false;
         reg_write(R_VIC_IntEnable, usb);

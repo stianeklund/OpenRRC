@@ -83,9 +83,7 @@ static bool wait_devint(uint32_t flag)
 /* The USB source is masked and the watchdog fed around every SIE access. */
 static uint32_t sie_begin(void)
 {
-    const uint32_t was = reg_read(R_VIC_IntEnable) & (1u << PORT_IRQ_USB);
-    reg_write(R_VIC_IntEnClr, was);
-    return was;
+    return port_vic_disable(1u << PORT_IRQ_USB);
 }
 
 static void sie_end(uint32_t was)

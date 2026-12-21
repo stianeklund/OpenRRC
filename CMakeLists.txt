@@ -214,10 +214,16 @@ target_include_directories(test_port_pins BEFORE PRIVATE test/port_fake)
 target_link_libraries(test_port_pins PRIVATE rrc_core)
 add_test(NAME port_pins COMMAND test_port_pins)
 
-add_executable(test_port_wifi test/test_port_wifi.c src/port/lpc2387/port_wifi.c src/port/lpc2387/port_spi0.c)
+add_executable(test_port_wifi test/test_port_wifi.c src/port/lpc2387/port_wifi.c src/port/lpc2387/port_spi0.c src/port/lpc2387/port_vic.c)
 target_include_directories(test_port_wifi BEFORE PRIVATE test/port_fake)
 target_link_libraries(test_port_wifi PRIVATE rrc_core)
 add_test(NAME port_wifi COMMAND test_port_wifi)
+
+# The CPU's interrupt mask lives in port_system.c (ARM only); the test models it.
+add_executable(test_port_vic test/test_port_vic.c src/port/lpc2387/port_vic.c)
+target_include_directories(test_port_vic BEFORE PRIVATE test/port_fake)
+target_link_libraries(test_port_vic PRIVATE rrc_core)
+add_test(NAME port_vic COMMAND test_port_vic)
 
 add_executable(test_port_eth_clock test/test_port_eth_clock.c src/port/lpc2387/port_eth_clock.c)
 target_include_directories(test_port_eth_clock BEFORE PRIVATE test/port_fake)

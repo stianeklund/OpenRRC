@@ -4,6 +4,7 @@
 #define RRC_PORT_VIC_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Every handler installed in the VIC is entered through the hardware vector (VICAddress read by the IRQ vector slot),
  * so it must save the registers it uses, return with "subs pc, lr, #4" and write VICAddress itself. The attribute does the first two;
@@ -38,8 +39,12 @@ void port_vic_init(void);
 /* Disable the source, set its vector address and priority, enable it. False (nothing written) for irq >= 32. */
 bool port_vic_install(unsigned irq, void (*isr)(void), unsigned priority);
 
-/* Enabling is ignored while no handler was installed for the source. */
+/* Disabling goes through port_vic_disable. Enabling is ignored while no handler was installed for the source. */
 void port_vic_enable(unsigned irq, bool enable);
+
+/* Disable the sources set in `sources` (bit n = source n) and return the ones that were enabled. No VIC write if none were
+ * enabled. Safe to call with CPU IRQs enabled or from an IRQ handler. */
+uint32_t port_vic_disable(uint32_t sources);
 
 /* Write VICAddress = 0: the last action of every interrupt handler. */
 void port_vic_end_of_interrupt(void);

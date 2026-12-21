@@ -101,9 +101,8 @@ static void wdt_isr(void)
     port_vic_end_of_interrupt();
 }
 
-/* Mask IRQ and FIQ in the CPU (CPSR I|F) and return the previous CPSR. ARM state, privileged mode: the firmware runs in SYS
- * mode and this is also called from the USB interrupt (IRQ mode). */
-static uint32_t cpu_irq_fiq_mask(void)
+/* ARM state, privileged mode: the firmware runs in SYS mode and this is also called from the USB interrupt (IRQ mode). */
+uint32_t port_cpu_irq_fiq_mask(void)
 {
     uint32_t old, masked;
 
@@ -111,9 +110,9 @@ static uint32_t cpu_irq_fiq_mask(void)
     return old;
 }
 
-static void cpu_irq_fiq_restore(uint32_t old)
+void port_cpu_irq_fiq_restore(uint32_t cpsr)
 {
-    __asm__ volatile("msr cpsr_c, %0" : : "r"(old) : "memory");
+    __asm__ volatile("msr cpsr_c, %0" : : "r"(cpsr) : "memory");
 }
 
 bool port_in_interrupt(void)
@@ -131,13 +130,13 @@ bool port_in_interrupt(void)
  * two feed writes; the VIC masking is kept as well. */
 void port_watchdog_feed(void)
 {
-    const uint32_t cpsr = cpu_irq_fiq_mask();
+    const uint32_t cpsr = port_cpu_irq_fiq_mask();
     const uint32_t enabled = reg_read(R_VIC_IntEnable);
     reg_write(R_VIC_IntEnClr, 0xffffffffu);
     reg_write(R_WDT_WDFEED, FEED_FIRST);
     reg_write(R_WDT_WDFEED, FEED_SECOND);
     reg_write(R_VIC_IntEnable, enabled);
-    cpu_irq_fiq_restore(cpsr);
+    port_cpu_irq_fiq_restore(cpsr);
 }
 
 void port_watchdog_start(uint32_t timeout_ms)

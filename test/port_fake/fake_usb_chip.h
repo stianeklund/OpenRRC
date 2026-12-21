@@ -224,6 +224,14 @@ void port_vic_enable(unsigned irq, bool enable)
     }
 }
 
+/* The real one also masks the CPU's interrupts around the write; test_port_vic covers that. */
+uint32_t port_vic_disable(uint32_t sources)
+{
+    const uint32_t was = chip.vic_enable & sources;
+    chip.vic_enable &= ~was;
+    return was;
+}
+
 void port_vic_end_of_interrupt(void) { ++eoi_count; }
 
 

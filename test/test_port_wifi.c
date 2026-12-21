@@ -1,17 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Tests for src/port/lpc2387/port_wifi.c against a fake register file with no module on the bus: the reset line,
- * chip select and USB mask and the console line per board revision. */
+ * chip select and USB mask and the console line per board revision. The real port_vic.c is linked, with a model of the
+ * CPU's interrupt mask. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "port/lpc2387/lpc23xx_regs.h"
 #include "port/lpc2387/port_gpio.h"
+#include "port/lpc2387/port_system.h"
 #include "port/lpc2387/port_vic.h"
 #include "port/lpc2387/port_wifi.h"
 #include "test.h"
 
 struct app *port_app(void) { return 0; }
+
+static bool cpu_masked;
+
+uint32_t port_cpu_irq_fiq_mask(void)
+{
+    const uint32_t old = cpu_masked ? 1u : 0u;
+    cpu_masked = true;
+    return old;
+}
+
+void port_cpu_irq_fiq_restore(uint32_t cpsr) { cpu_masked = cpsr != 0; }
 
 enum { PIN_EVENTS = 64 };
 struct pin_event {
@@ -26,6 +39,7 @@ static struct {
     unsigned cs_frames;           /* P1.21 low edges */
     unsigned spi_bytes;
     unsigned usb_masks, usb_unmasks;
+    unsigned unmasked_clears;     /* VICIntEnClr writes while the CPU could take an IRQ */
     unsigned other_pin_writes;    /* writes to pins other than P1.21 and the reset line under test */
     uint32_t vic_enable;
     uint32_t ms;
@@ -69,6 +83,7 @@ void reg_write(uint32_t addr, uint32_t value)
         ++bus.spi_bytes;
     } else if (addr == R_VIC_IntEnClr) {
         bus.usb_masks += (value >> PORT_IRQ_USB) & 1u;
+        bus.unmasked_clears += !cpu_masked;
         bus.vic_enable &= ~value;
     } else if (addr == R_VIC_IntEnable) {
         bus.usb_unmasks += (value >> PORT_IRQ_USB) & 1u;
@@ -107,6 +122,8 @@ static void test_revision_5_no_module(void)
     CHECK_EQ_INT(0, bus.other_pin_writes);
     CHECK_EQ_INT(bus.cs_frames, bus.usb_masks);
     CHECK_EQ_INT(bus.usb_masks, bus.usb_unmasks);
+    CHECK_EQ_INT(0, bus.unmasked_clears);   /* each frame's USB mask ran with the CPU's IRQ masked */
+    CHECK(!cpu_masked);                     /* and the CPU mask was lifted again */
     CHECK(bus.vic_enable == 1u << PORT_IRQ_USB);
 }
 
