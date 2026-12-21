@@ -2,7 +2,7 @@
 /* Host preview of the web UI: serves the real page generators (web_pages.c, web_layout.c, the style sheets) on a local port,
  * with default settings in a fake snapshot. For looking at layout in a browser; nothing is stored and no POST is handled.
  *
- *   web_preview [--panel] [--mode N] [--audio-stream] [port]      then open http://localhost:8080/
+ *   web_preview [--panel] [--mode N] [--audio-stream] [--demo] [port]      then open http://localhost:8080/
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -32,6 +32,39 @@ static const char *label_cb(void *ctx, enum settings_id id)
 static bool option_cb(void *ctx, enum settings_id id, size_t i, char *v, size_t vc, char *c, size_t cc)
 {
     return web_text_option((const struct web_text_params *)ctx, id, i, v, vc, c, cc);
+}
+
+/* --demo: a connected control unit with sample values (documentation addresses only), for screenshots. */
+static void fill_demo(struct web_snapshot *s)
+{
+    (void)settings_set_string(&s->settings, SETTING_UNIT_ID, "Demo");
+    struct system_info_data *in = &s->info;
+    in->uptime_seconds = 3600;
+    in->link_up = true;
+    memcpy(in->ip, (uint8_t[]){192, 0, 2, 10}, 4);
+    memcpy(in->netmask, (uint8_t[]){255, 255, 255, 0}, 4);
+    memcpy(in->gateway, (uint8_t[]){192, 0, 2, 1}, 4);
+    memcpy(in->dns, (uint8_t[]){192, 0, 2, 1}, 4);
+    in->web_port = 80;
+    struct status_page_input *st = &s->status;
+    st->radio_on = true;
+    st->sip_state = STATUS_SIP_CONNECTED;
+    st->rtp_counter = 60;
+    st->udp_cmd_counter = 45;
+    st->jitter_buffer_size = 4;
+    st->jitter_delay = 3;
+    st->audio_packet_size = 20;
+    st->sip_out_port = st->sip_in_port = st->external_sip_port = 13000;
+    st->audio_out_port = st->audio_in_port = st->external_audio_port = 13001;
+    st->cmd_out_port = st->cmd_in_port = st->external_cmd_port = 13002;
+    memcpy(st->other_party_ip, (uint8_t[]){192, 0, 2, 42}, 4);
+    st->input_high[1] = st->input_high[2] = true;
+    st->ddns_code = 1;
+    st->calls = (struct call_history){.up_s = 3600 - 1152, .down_s = 3600 - 1452, .calls = 2, .last_end = SIP_END_LOCAL,
+                                      .phase = CALL_PHASE_UP};
+    snprintf(s->status_dns, sizeof s->status_dns, "OK");
+    snprintf(s->status_profile, sizeof s->status_profile, "Home");
+    web_snapshot_link_strings(s);
 }
 
 static void asset(struct html_sink *out, const char *path, const char *head)
@@ -80,9 +113,11 @@ int main(int argc, char **argv)
     int port = 8080;
     unsigned mode = 1;
     bool audio = false;
+    bool demo = false;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--panel") == 0) panel = true;
         else if (strcmp(argv[i], "--audio-stream") == 0) audio = true;
+        else if (strcmp(argv[i], "--demo") == 0) demo = true;
         else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) mode = (unsigned)atoi(argv[++i]);
         else port = atoi(argv[i]);
     }
@@ -97,6 +132,7 @@ int main(int argc, char **argv)
     snap->audio_off = audio ? 0 : WEB_AUDIO_OFF_NONE;
     snap->rx_playout = audio ? WEB_RX_SMOOTH : WEB_RX_PLAYOUT_NONE;
     web_snapshot_link_strings(snap);
+    if (demo) fill_demo(snap);
     tparams.is_panel = panel;
     text.ctx = &tparams;
     text.label = label_cb;

@@ -868,9 +868,9 @@ static void test_status_overview(void)
     CHECK(strstr(page, "Audio stream (RTP)") == NULL && strstr(page, "Command channel (UDP)") == NULL);
     CHECK(strstr(page, "value=\"Disconnect\" class=\"b2\"") != NULL);   /* neutral, not the primary orange */
     const char *diag = strstr(page, "<h2 class=\"lbl\">Diagnostics</h2><div class=\"acc pair\"><div class=\"col\">"
-                                    "<details open><summary>Signalling &amp; audio</summary>");
+                                    "<details open><summary>Signaling &amp; audio</summary>");
     CHECK(diag != NULL);
-    /* two stacked columns, so a short box leaves no gap: Signalling and Network left, ports and Physical I/O right */
+    /* two stacked columns, so a short box leaves no gap: Signaling and Network left, ports and Physical I/O right */
     CHECK(diag && strstr(diag, "</table></details>\n<details open><summary>Network</summary>") != NULL);
     CHECK(diag && strstr(diag, "</table></details></div>\n<div class=\"col\"><details open><summary>Network ports</summary>") != NULL);
     CHECK(diag && strstr(diag, "</table></details>\n<details open><summary>Physical I/O</summary>") != NULL);

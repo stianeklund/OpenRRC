@@ -404,7 +404,7 @@ void status_page_write_overview(struct html_sink *s, const struct status_page_in
     link_error_row(s, in);
     /* Two independent columns (main.css .col), so a short box does not leave a gap under itself as a grid row would. */
     html_sink_put(s, "</table></section></div>\n<h2 class=\"lbl\">Diagnostics</h2><div class=\"acc pair\"><div class=\"col\">"
-                     "<details open><summary>Signalling &amp; audio</summary><table>\n");
+                     "<details open><summary>Signaling &amp; audio</summary><table>\n");
     sip_state_row(s, in);   /* the summary cards already show the RTP and UDP counters */
     audio_rows(s, in, false);
     html_sink_put(s, "</table></details>\n<details open><summary>Network</summary><table>\n");
