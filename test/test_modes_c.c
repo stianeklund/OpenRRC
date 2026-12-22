@@ -1692,6 +1692,59 @@ static void test_mode10_periodic_panel(void)
     CHECK(!f.key);
 }
 
+/* OpenRRC option "leave radio on": modes 10 and 14 send no PS0; and keep the power line, mode 12 does not press the key. */
+static void test_leave_radio_on(void)
+{
+    struct fake f;
+    struct mc_ctx c;
+
+    for (int i = 0; i < 4; ++i) {
+        const uint8_t end = i % 2 == 0 ? MC_CALL_IDLE : MC_CALL_ERROR;
+
+        setup(&f, &c, i < 2 ? MC_MODE_YAESU_TWIN : MC_MODE_K3_TWIN, false);
+        c.env.leave_radio_on = true;
+        f.call = end;
+        mc_periodic(&c);
+        CHECK(!f.rpower);                  /* no call since the restart: the line is not raised */
+        f.call = MC_CALL_IN_CALL;
+        mc_periodic(&c);
+        CHECK(f.rpower);
+        c.radio_alive = true;
+        clear(&f);
+        f.call = end;
+        mc_periodic(&c);
+        ser_expect(&f, "");
+        CHECK(f.rpower);
+        CHECK(!c.radio_alive);
+        CHECK(!c.radio_flag);
+    }
+    /* a radio that stayed on is asked for its state: it need not answer PS1; */
+    setup(&f, &c, MC_MODE_YAESU_TWIN, false);
+    c.env.leave_radio_on = true;
+    f.call = MC_CALL_IN_CALL;
+    mc_periodic(&c);
+    ser_expect(&f, "PS1;PS;");
+
+    for (int i = 0; i < 2; ++i) {
+        setup(&f, &c, MC_MODE_DX_SR8, false);
+        c.env.leave_radio_on = true;
+        f.sense = true;
+        f.call = MC_CALL_IN_CALL;
+        mc_periodic(&c);
+        CHECK(c.radio_flag);
+        f.call = i == 0 ? MC_CALL_IDLE : MC_CALL_ERROR;
+        mc_periodic(&c);
+        CHECK(!f.key);
+        CHECK(!c.radio_flag);
+        f.call = MC_CALL_RINGING;          /* the radio is on: the answer does not press the key */
+        mc_periodic(&c);
+        CHECK(!f.key);
+        f.sense = false;                   /* the radio is off: it does */
+        mc_periodic(&c);
+        CHECK(f.key);
+    }
+}
+
 static void test_mode10_periodic_unit(void)
 {
     struct fake f;
@@ -1930,6 +1983,7 @@ int main(void)
     RUN(test_mode13_periodic);
     RUN(test_mode10_periodic_panel);
     RUN(test_mode10_periodic_unit);
+    RUN(test_leave_radio_on);
     RUN(test_mode14_periodic);
     RUN(test_ptt);
     return test_report("modes_c");

@@ -54,7 +54,7 @@ _Static_assert(sizeof GET_TABLE / sizeof GET_TABLE[0] == WEB_ROUTE_COUNT, "GET t
 _Static_assert(WEB_ROUTE_MESSAGE <= UINT8_MAX, "routes fit GET_ROUTE");
 
 static const struct http_post_entry POST_TABLE[WEB_POST_ROUTE_COUNT] = {
-    {"/flash"}, {"/settings"}, {"/importSettings"}, {"/profilesPOST"}, {"/login"}, {"/device-role"}, {"/twin-cat"}, {"/audio-stream"},
+    {"/flash"}, {"/settings"}, {"/importSettings"}, {"/profilesPOST"}, {"/login"}, {"/device-role"}, {"/twin-cat"}, {"/audio-stream"}, {"/radio-power"},
     {"/rx-playout"}, {"/sidetone-sources"},
 };
 
@@ -175,6 +175,13 @@ static void snapshot_release(struct web_server *w, const struct web_snapshot *sn
     }
 }
 
+static enum web_leave_radio_on leave_radio_on_state(const struct web_server *w)
+{
+    if (w->env.leave_radio_on_get == NULL || w->env.leave_radio_on_set == NULL)
+        return WEB_LEAVE_RADIO_ON_NONE;
+    return w->env.leave_radio_on_get(w->env.ctx);
+}
+
 /* Fills a free slot with the unit state the route needs; NULL when every slot is in use. */
 static struct web_snapshot *take_snapshot(struct web_server *w, const struct http_conn *c, unsigned needs)
 {
@@ -200,6 +207,7 @@ static struct web_snapshot *take_snapshot(struct web_server *w, const struct htt
                                                                                       : WEB_TS590_PASS_NONE;
     snap->audio_off = w->env.audio_off_get != NULL && w->env.audio_off_set != NULL ? (w->env.audio_off_get(w->env.ctx) ? 1 : 0)
                                                                                     : WEB_AUDIO_OFF_NONE;
+    snap->leave_radio_on = (uint8_t)leave_radio_on_state(w);
     snap->rx_playout = w->env.rx_playout_get != NULL && w->env.rx_playout_set != NULL
                            ? (uint8_t)(w->env.rx_playout_get(w->env.ctx) & (WEB_RX_SMOOTH | WEB_RX_CONCEAL | WEB_RX_ADAPT))
                            : WEB_RX_PLAYOUT_NONE;
@@ -663,6 +671,7 @@ static enum web_post_kind post_kind_of(const char *path)
     if (strcmp(path, "/device-role") == 0) return WEB_POST_KIND_DEVICE_ROLE;
     if (strcmp(path, "/twin-cat") == 0) return WEB_POST_KIND_TWIN_CAT;
     if (strcmp(path, "/audio-stream") == 0) return WEB_POST_KIND_AUDIO_STREAM;
+    if (strcmp(path, "/radio-power") == 0) return WEB_POST_KIND_RADIO_POWER;
     if (strcmp(path, "/rx-playout") == 0) return WEB_POST_KIND_RX_PLAYOUT;
     if (strcmp(path, "/sidetone-sources") == 0) return WEB_POST_KIND_SIDETONE_SOURCES;
     return WEB_POST_NONE;
@@ -779,7 +788,7 @@ static int post_start(struct web_server *w, struct http_conn *c, const char *pat
     w->post.kind = kind;
     w->post.owner_pcb = c->pcb;
     if (kind == WEB_POST_KIND_DEVICE_ROLE || kind == WEB_POST_KIND_TWIN_CAT || kind == WEB_POST_KIND_AUDIO_STREAM ||
-        kind == WEB_POST_KIND_RX_PLAYOUT || kind == WEB_POST_KIND_SIDETONE_SOURCES)
+        kind == WEB_POST_KIND_RADIO_POWER || kind == WEB_POST_KIND_RX_PLAYOUT || kind == WEB_POST_KIND_SIDETONE_SOURCES)
         return WEB_POST_HEADERS;
     if (kind == WEB_POST_KIND_IMPORT) {
         settings_import_init(&w->post.import);
@@ -804,7 +813,7 @@ static const char *header_value(const char *line, const char *name)
     return line;
 }
 
-/* The fixed body lengths of the script-only POSTs: "type=radio" / "type=control", "pass=XX", "audio=X", "rx=XXX", "st=XXX". 0: not
+/* The fixed body lengths of the script-only POSTs: "type=radio" / "type=control", "pass=XX", "audio=X", "leave=X", "rx=XXX", "st=XXX". 0: not
  * accepted. */
 static size_t action_body_length(enum web_post_kind kind, const char *value)
 {
@@ -817,7 +826,7 @@ static size_t action_body_length(enum web_post_kind kind, const char *value)
     }
     if (kind == WEB_POST_KIND_RX_PLAYOUT || kind == WEB_POST_KIND_SIDETONE_SOURCES)
         return strcmp(value, "6") == 0 ? sizeof "rx=000" - 1 : 0;   /* "rx=000" and "st=000" are both 6 bytes */
-    return strcmp(value, "7") == 0 ? sizeof "pass=00" - 1 : 0;   /* "pass=XX" and "audio=0" are both 7 bytes */
+    return strcmp(value, "7") == 0 ? sizeof "pass=00" - 1 : 0;   /* "pass=XX", "audio=0" and "leave=0" are all 7 bytes */
 }
 
 static int post_dispatch(void *ctx, int pcb, const char *path, int state, const char *line)
@@ -835,10 +844,11 @@ static int post_dispatch(void *ctx, int pcb, const char *path, int state, const 
     }
     if (w->post.kind == WEB_POST_KIND_DEVICE_ROLE || w->post.kind == WEB_POST_KIND_TWIN_CAT ||
         w->post.kind == WEB_POST_KIND_AUDIO_STREAM || w->post.kind == WEB_POST_KIND_RX_PLAYOUT ||
-        w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES) {
+        w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES || w->post.kind == WEB_POST_KIND_RADIO_POWER) {
         const bool role = w->post.kind == WEB_POST_KIND_DEVICE_ROLE;
         const char *action = role                                              ? "device-role"
                              : w->post.kind == WEB_POST_KIND_TWIN_CAT          ? "twin-cat"
+                             : w->post.kind == WEB_POST_KIND_RADIO_POWER       ? "radio-power"
                              : w->post.kind == WEB_POST_KIND_RX_PLAYOUT        ? "rx-playout"
                              : w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES  ? "sidetone-sources"
                                                                                : "audio-stream";
@@ -1005,6 +1015,28 @@ static void finish_audio_stream(struct web_server *w, struct http_conn *c)
         send_status(w, c, 202, "Applied, not saved");
 }
 
+/* Body of the radio-power POST: "leave=1" (the end of a call leaves the radio on) or "leave=0". Answers like the audio-stream POST. */
+static void finish_radio_power(struct web_server *w, struct http_conn *c)
+{
+    const struct web_settings_post *p = &w->post.form;
+    const bool valid = p->field_len == sizeof "leave=0" - 1 && memcmp(p->field, "leave=", 6) == 0 &&
+                       (p->field[6] == '0' || p->field[6] == '1');
+    const bool leave = valid && p->field[6] == '1';
+    post_release(w);
+    if (!valid) {
+        send_status(w, c, 400, "Bad Request");
+        return;
+    }
+    if (leave_radio_on_state(w) == WEB_LEAVE_RADIO_ON_NONE) {
+        send_status(w, c, 503, "Option unavailable");
+        return;
+    }
+    if (w->env.leave_radio_on_set(w->env.ctx, leave))
+        send_status(w, c, 200, "Saved");
+    else
+        send_status(w, c, 202, "Applied, not saved");
+}
+
 /* Body of the rx-playout POST: "rx=" and one digit each for smooth playout, loss concealment and adaptive delay ("rx=101").
  * Answers like the audio-stream POST. */
 static void finish_rx_playout(struct web_server *w, struct http_conn *c)
@@ -1093,6 +1125,7 @@ static int post_byte(void *ctx, int pcb, const char *path, int state, uint8_t by
     case WEB_POST_KIND_DEVICE_ROLE:
     case WEB_POST_KIND_TWIN_CAT:
     case WEB_POST_KIND_AUDIO_STREAM:
+    case WEB_POST_KIND_RADIO_POWER:
     case WEB_POST_KIND_RX_PLAYOUT:
     case WEB_POST_KIND_SIDETONE_SOURCES:
         p->field[p->field_len++] = (char)byte;   /* header phase limits this body to one short field */
@@ -1102,6 +1135,8 @@ static int post_byte(void *ctx, int pcb, const char *path, int state, uint8_t by
             finish_device_role(w, c);
         else if (w->post.kind == WEB_POST_KIND_AUDIO_STREAM)
             finish_audio_stream(w, c);
+        else if (w->post.kind == WEB_POST_KIND_RADIO_POWER)
+            finish_radio_power(w, c);
         else if (w->post.kind == WEB_POST_KIND_RX_PLAYOUT)
             finish_rx_playout(w, c);
         else if (w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES)

@@ -29,6 +29,7 @@ size_t openrrc_options_encode(const struct openrrc_options *o, uint8_t *out, siz
     out[9] = o->concealment ? 1 : 0;
     out[10] = o->adaptive_delay ? 1 : 0;
     out[11] = (uint8_t)(o->sidetone_sources & OPENRRC_SIDETONE_ALL);
+    out[12] = o->leave_radio_on ? 1 : 0;
     const uint16_t crc = crc16_xmodem(out, body);
     out[body] = (uint8_t)(crc & 0xffu);
     out[body + 1] = (uint8_t)(crc >> 8);
@@ -58,6 +59,8 @@ bool openrrc_options_decode(struct openrrc_options *o, const uint8_t *rec, size_
         o->adaptive_delay = rec[OPENRRC_OPTIONS_HEADER + 4] != 0;
     if (rec[4] >= 6 && payload >= 6)
         o->sidetone_sources = (uint8_t)(rec[OPENRRC_OPTIONS_HEADER + 5] & OPENRRC_SIDETONE_ALL);
+    if (rec[4] >= 7 && payload >= 7)
+        o->leave_radio_on = rec[OPENRRC_OPTIONS_HEADER + 6] != 0;
     return true;
 }
 

@@ -395,6 +395,7 @@ static void build_a(struct radio_modes *rm, struct modes_a *a)
     c->audio_quality = rm->set.audio_quality;
     c->auto_connect = cfg->auto_connect;
     c->yaesu_power_onoff = rm->set.yaesu_power_onoff;
+    c->leave_radio_on = rm->env.leave_radio_on;
     c->com1_mode = rm->set.com1_mode;
     c->com2_mode = cfg->com2_function;
     c->debug_level = cfg->debug_level;
@@ -900,6 +901,7 @@ static void build_c(struct radio_modes *rm)
     e->debug_sip = rm->env.sip_debug;
     e->slow_poll = rm->env.slow_poll;
     e->keep_radio_on = rm->env.keep_radio_on;
+    e->leave_radio_on = rm->env.leave_radio_on;
     e->keyer_speed_sync = rm->env.keyer_speed_sync;
     e->keyer_ptt = rm->hal.usb_ptt(rm->hal.ctx);
     e->local_power_on = rm->rc.power_stable == 1;
@@ -1088,6 +1090,8 @@ static void comm_timeout_k3(struct radioctrl *rc)
     struct radio_modes *rm = from_rc(rc);
     const uint8_t *text = (const uint8_t *)CAT_PS_OFF;
 
+    if (rm->env.leave_radio_on)
+        return;
     radio_write(rm, text, sizeof CAT_PS_OFF - 1U);
     radio_write(rm, text, sizeof CAT_PS_OFF - 1U);
 }
@@ -1199,6 +1203,7 @@ static void build_d(struct radio_modes *rm)
     c->com0_baud = rm->set.com0_baud;
     c->audio_quality = rm->set.audio_quality;
     c->auto_connect = cfg->auto_connect;
+    c->leave_radio_on = rm->env.leave_radio_on;
     c->debug_level = cfg->debug_level;
     c->sip_debug = rm->env.sip_debug;
     c->slow_poll = rm->env.slow_poll;
@@ -1368,6 +1373,14 @@ static const struct radioctrl_mode_handlers *const TABLE[RADIOCTRL_MODE_COUNT] =
     &HANDLERS_D_POWER,  /* 19 IC-8100 */
     &HANDLERS_D_PLAIN,  /* 20 Kenwood CAT controller (OpenRRC): mode 18 without the twin emulation */
 };
+
+bool radio_modes_can_leave_on(uint8_t program_mode)
+{
+    static const uint32_t MODES = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 10 | 1u << 12 | 1u << 14 | 1u << 15 | 1u << 16 |
+                                  1u << 18 | 1u << 19 | 1u << 20;
+
+    return program_mode < RADIOCTRL_MODE_COUNT && (MODES >> program_mode & 1u) != 0;
+}
 
 const struct radioctrl_mode_handlers *const *radio_modes_table(void)
 {

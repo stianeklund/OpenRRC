@@ -52,7 +52,7 @@ There are three button kinds, as in the identity sheet. Each form or card has at
 
 ## ON/OFF toggles
 
-The I/O page shows each output as a button that toggles it, and the Audio page does the same for Audio stream and the receive playout options. Its label is its state:
+The I/O page shows each output as a button that toggles it, and the Audio page does the same for Audio stream and the receive playout options, and the Radio page for "Leave radio on after a call". Its label is its state:
 
 - ON: `class="ok"`, an outline and text in `--ok`.
 - OFF: `class="bad"`, a neutral outline (`--bd`) and text in `--ink`. OFF is a normal state, so it is not drawn as an error.

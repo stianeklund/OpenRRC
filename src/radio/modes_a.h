@@ -116,6 +116,7 @@ struct modes_a_config {
     uint8_t audio_quality;
     bool auto_connect;
     bool yaesu_power_onoff;
+    bool leave_radio_on;          /* OpenRRC option, radio unit: the end of a call does not switch the radio off */
     uint8_t com1_mode;            /* 6 = CAT to COM0 (local), 7 = CAT to COM2 (remote) */
     uint8_t com2_mode;            /* 9 selects the mode-4 cross-routing */
     uint8_t debug_level;

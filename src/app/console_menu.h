@@ -93,6 +93,7 @@ enum console_action {
     /* radio */
     CONSOLE_ACTION_RADIO_TOGGLE_PANEL, CONSOLE_ACTION_RADIO_TEST_KEYER_ASCII,
     CONSOLE_ACTION_RADIO_AUDIO_STREAM,      /* OpenRRC option: audio stream on/off (the s key saves it) */
+    CONSOLE_ACTION_RADIO_LEAVE_ON,          /* OpenRRC option: leave the radio on when a call ends (s saves) */
     CONSOLE_ACTION_RADIO_SIDETONE_SOURCE,   /* OpenRRC option: key 'k' key input, 'p' paddle, 'w' WinKeyer (s saves) */
     /* radio, OpenRRC option of program mode 20: CAT filter and pass-through groups (radio/modes_d.h) */
     CONSOLE_ACTION_RADIO_TS590_PASS_SHOW,
@@ -143,6 +144,7 @@ enum console_state {
     CONSOLE_STATE_SIDETONE_KEY_INPUT,        /* OpenRRC option: local sidetone for straight key / external keyer / USB DTR */
     CONSOLE_STATE_SIDETONE_PADDLE,           /* OpenRRC option: local sidetone for the built-in iambic paddle keyer */
     CONSOLE_STATE_SIDETONE_WINKEYER,         /* OpenRRC option: local sidetone for WinKeyer text and Tune */
+    CONSOLE_STATE_LEAVE_ON,                  /* OpenRRC option: on = the end of a call leaves the radio on */
     CONSOLE_STATE_COUNT
 };
 

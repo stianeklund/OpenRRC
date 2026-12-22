@@ -11,6 +11,7 @@
  * Payload v5: [4] RTP adaptive delay (0 = off; older records read as off).
  * Payload v6: [5] local sidetone sources bitmask (enum openrrc_sidetone_source; bit 0 key input, bit 1 paddle, bit 2 WinKeyer).
  *             Older records, and no record, give all three on (v2.95 behaviour).
+ * Payload v7: [6] leave the radio on when a call ends (0 = off, the v2.95 behaviour; older records read as off).
  * A newer, longer payload is accepted: the bytes this version knows are read and the rest ignored. */
 #ifndef RRC_SETTINGS_OPENRRC_OPTIONS_H
 #define RRC_SETTINGS_OPENRRC_OPTIONS_H
@@ -23,9 +24,9 @@
 
 enum {
     OPENRRC_OPTIONS_FLASH_ADDR = 0x118000,   /* first sector of the unused gap 0x118000-0x15ffff */
-    OPENRRC_OPTIONS_VERSION = 6,
+    OPENRRC_OPTIONS_VERSION = 7,
     OPENRRC_OPTIONS_HEADER = 6,              /* magic, version, payload length */
-    OPENRRC_OPTIONS_PAYLOAD = 6,             /* payload bytes this version writes */
+    OPENRRC_OPTIONS_PAYLOAD = 7,             /* payload bytes this version writes */
     OPENRRC_OPTIONS_RECORD_MAX = 64          /* longest record read back */
 };
 
@@ -44,6 +45,7 @@ struct openrrc_options {
     bool concealment;         /* fill short RTP gaps with noise instead of silence */
     bool adaptive_delay;      /* RTP playout delay follows the link (rtp_set_adaptive_delay) */
     uint8_t sidetone_sources; /* deviation from v2.95: enum openrrc_sidetone_source bits; all on by default */
+    bool leave_radio_on;      /* radio unit: the end of a call does not switch the radio off (radio_modes_env.leave_radio_on) */
 };
 
 void openrrc_options_defaults(struct openrrc_options *o);

@@ -524,6 +524,22 @@ void app_audio_off_set(struct app *a, bool off)
     a->rtp_env.audio_off = off || a->rtp_mute_override;
 }
 
+bool app_leave_radio_on_offered(const struct app *a)
+{
+    return !a->radio.rc.cfg.control_panel && radio_modes_can_leave_on(a->radio.rc.cfg.mode);
+}
+
+bool app_leave_radio_on_get(const struct app *a)
+{
+    return a->options.leave_radio_on;
+}
+
+void app_leave_radio_on_set(struct app *a, bool leave)
+{
+    a->options.leave_radio_on = leave;
+    a->radio.env.leave_radio_on = leave;
+}
+
 uint8_t app_sidetone_sources_get(const struct app *a)
 {
     return (uint8_t)(a->options.sidetone_sources & OPENRRC_SIDETONE_ALL);
@@ -746,6 +762,7 @@ static void boot_options(struct app *a)
     a->options.ts590_pass &= MODES_D_TS590_OPTION_MASK;
     a->options.sidetone_sources &= OPENRRC_SIDETONE_ALL;
     a->radio.env.ts590_pass = a->options.ts590_pass;
+    a->radio.env.leave_radio_on = a->options.leave_radio_on;
     a->rtp_env.audio_off = a->options.audio_off;
     if (a->options.audio_off)
         say(a, LOG_TAG(LOG_AUDIO, LOG_INFO), "audio stream off (OpenRRC option)");

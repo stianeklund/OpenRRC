@@ -240,6 +240,11 @@ void app_audio_off_set(struct app *a, bool off);
  * Mask unknown bits; takes effect on the next 1 ms keyer tick without writing flash. */
 uint8_t app_sidetone_sources_get(const struct app *a);
 void app_sidetone_sources_set(struct app *a, uint8_t bits);
+/* OpenRRC option (deviation from v2.95), radio unit: the end of a call does not switch the radio off. Offered in the program
+ * modes of radio_modes_can_leave_on. The setter takes effect on the next radio-mode pass and does not write flash. */
+bool app_leave_radio_on_offered(const struct app *a);
+bool app_leave_radio_on_get(const struct app *a);
+void app_leave_radio_on_set(struct app *a, bool leave);
 bool app_options_save(struct app *a);
 /* Hands the RTP receive options (smooth playout, loss concealment, adaptive delay) to the RTP module; they take effect on the next call.
  * Boot calls it after reading the options record. */

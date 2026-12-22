@@ -1238,6 +1238,41 @@ static void test_radio_audio_stream_key(void)
     CHECK(!r.app.rtp_env.audio_off);
 }
 
+/* OpenRRC option "leave radio on": radio menu 5 toggles it live, s saves it, and a control unit is told it has no effect. */
+static void test_radio_leave_on_key(void)
+{
+    struct rig r;
+    struct openrrc_options stored;
+
+    rig_init(&r);
+    chip_reset();
+    spi_flash_construct(&r.app.flash, &chip_hal);
+    r.app.radio.rc.cfg.control_panel = false;
+    r.app.radio.rc.cfg.mode = 4;
+    CHECK(!app_leave_radio_on_get(&r.app));
+    type(&r, "r");
+    clear_out(&r);
+    type(&r, "?");
+    CHECK(strstr(r.out, "  5  leave rig on off") != NULL);
+    clear_out(&r);
+    type(&r, "5");
+    CHECK(app_leave_radio_on_get(&r.app));
+    CHECK(r.app.radio.env.leave_radio_on);
+    CHECK(strstr(r.out, "leave rig on  on  (s saves)") != NULL);
+    CHECK(strstr(r.out, "no effect") == NULL);
+    type(&r, "s");
+    CHECK(app_options_read_stored(&r.app, &stored));
+    CHECK(stored.leave_radio_on);
+    r.app.radio.rc.cfg.control_panel = true;
+    clear_out(&r);
+    type(&r, "5");
+    CHECK(!r.app.radio.env.leave_radio_on);
+    CHECK(strstr(r.out, "no effect with this unit's role and program mode") != NULL);
+    r.app.radio.rc.cfg.control_panel = false;
+    r.app.radio.rc.cfg.mode = 6;
+    CHECK(!app_leave_radio_on_offered(&r.app));
+}
+
 /* OpenRRC option: per-source local sidetone switches on radio menu keys k, p, w; s saves them. */
 static void test_radio_sidetone_source_keys(void)
 {
@@ -1511,6 +1546,7 @@ int main(void)
 {
     RUN(test_radio_ts590_pass_through_keys);
     RUN(test_radio_audio_stream_key);
+    RUN(test_radio_leave_on_key);
     RUN(test_radio_sidetone_source_keys);
     RUN(test_audio_smooth_playout_option);
     RUN(test_hwtest_output_mapping);

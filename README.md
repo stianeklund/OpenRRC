@@ -6,20 +6,24 @@
   </picture>
 </h1>
 
-**An independent, open-source firmware reimplementation for the RemoteRig RRC-1258 MkII.**
+**Independent, open-source firmware for the RemoteRig RRC-1258 MkII.**
 
 [Status](#development-status) · [Install](#how-to-install) · [Features](#new-features-and-improvements) · [Roadmap](#roadmap) · [Build](#building) · [License](#license)
 
-OpenRRC runs natively on the original NXP LPC2387 (ARM7TDMI-S) without hardware modifications, extending the lifetime of
-existing RRC-1258 units. It targets full compatibility with vendor firmware v2.95 and existing installations, including
-SIP signaling, RTP audio, radio control, configuration storage, Setup Manager, and the web and Telnet interfaces.
+OpenRRC replaces the vendor firmware on the RRC-1258 MkII. It runs on the original hardware, with no modifications, so
+existing units can stay in use longer. The goal is full compatibility with vendor firmware v2.95 and existing
+installations. That includes SIP calls, RTP audio, radio control, stored settings, Setup Manager, and the web and Telnet
+interfaces.
 
-It also gives the hardware a clean, open codebase for bug fixes, modern network services, and new features.
+Because the source code is open, bugs can be fixed and new features can be added.
+
+In this document, "stock" means the original vendor firmware. The **Radio unit** is the RRC at the radio, and the
+**Control unit** is the RRC where you operate.
 
 ## Web interface
 
-The built-in web interface follows your browser's light or dark theme, runs completely offline with system fonts, and
-uses minimal JavaScript. The preview below shows the System status page with sample data.
+The web interface is built into the unit and works without an Internet connection. It follows your browser's light or dark
+theme. The screenshot below shows the System status page with sample data.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/web-status-dark.png">
@@ -31,24 +35,24 @@ uses minimal JavaScript. The preview below shows the System status page with sam
 ## Development status
 
 > [!NOTE]
-> **Active development.** Most core features have been tested on original RRC-1258 hardware, though not yet extensively.
-> OpenRRC is not yet recommended for unattended production use.
+> **OpenRRC is under active development.** Most core features have been tested on real RRC-1258 hardware, but not
+> extensively. We do not recommend it for unattended use yet.
 
 **Tested on hardware (limited so far):**
 
-- Firmware boot, Ethernet connectivity, and persistent configuration storage
+- Startup, Ethernet, and saving settings
 - Web and Telnet interfaces
-- End-to-end SIP/VoIP calls
+- Calls between two units
 - Two-way audio (radio, microphone, and most codecs)
 - PTT and CW keying
 - All COM ports
 
 **Needs broader testing:**
 
-- Extended real-world operation across all program modes and remaining codecs
-- Hardware revisions and bootloaders beyond the two listed below
-- Wi-Fi module operation, plus revision 5 audio codec and USB power sense
-- Running a Radio unit as a Control unit (or vice versa) through role switching
+- Everyday use in all program modes and with the remaining codecs
+- Hardware revisions and bootloaders other than the two listed below
+- The Wi-Fi module, and the audio codec and USB power sensing on revision 5
+- Changing a Radio unit to a Control unit, or the other way around
 
 ### Tested hardware
 
@@ -63,9 +67,10 @@ uses minimal JavaScript. The preview below shows the System status page with sam
 
 - **Check your bootloader.** OpenRRC targets bootloader **V1.14** and is compatible with **V1.5**. Do not install it on
   other bootloader versions.
-- **Back up your settings** (`/exportBin`) **including passwords** before upgrading.
-- **Set COM1 mode to `0` (`Inactive`) in every profile.** Any other mode disables the bootloader's serial console and
-  blocks XMODEM flashing and recovery.
+- **Back up your settings.** Open `/exportBin` on the unit's web interface to download the settings file. It covers only the
+  current profile, so repeat this for every profile you use. The file contains your passwords, so keep it private.
+- **Set COM1 mode to `0` (`Inactive`) in every profile.** In any other mode, the bootloader's serial
+  console is off and you cannot flash or recover the unit with XMODEM.
 - **Use the read-only image on untested hardware revisions.** The `-ro.img` build (`OpenRRC-<version>-<commit>-ro.img`)
   never writes to serial flash.
 
@@ -77,7 +82,7 @@ uses minimal JavaScript. The preview below shows the System status page with sam
 
 #### Option 1: XMODEM over COM1 (recommended)
 
-XMODEM over COM1 is the safest route and also works for recovery.
+This is the safest method. You can also use it to recover a unit that no longer starts.
 
 1. Make sure **COM1 mode is set to `0` (`Inactive`)**.
 2. Connect to COM1 at **38400 8N1**.
@@ -86,93 +91,90 @@ XMODEM over COM1 is the safest route and also works for recovery.
 
 #### Option 2: Web interface
 
-Updating through the web interface is also quite safe at this point. Open **Backup & firmware** (under **Maintenance**)
-and upload the `.img` file in the **Firmware / Application** section, just like a stock update. The unit restarts
-automatically when the upgrade finishes.
+You can also update from the web interface, just like a stock update. Open **Backup & firmware** (under **Maintenance**)
+and upload the `.img` file in the **Firmware / Application** section. The unit restarts when the update is done.
 
 #### Rolling back
 
-Flash a stock vendor firmware `.img` the same way, over XMODEM or through the web interface.
+To go back to the vendor firmware, install its `.img` file the same way, with XMODEM or from the web interface.
 
 ### Upgrade and compatibility notes
 
-- **RemoteRig DDNS.** Existing account details stored on the unit keep working after you upgrade, but OpenRRC cannot
-  auto-provision or regenerate RemoteRig DDNS accounts. If those values are lost (after a factory reset or restoring a
-  backup saved without passwords), they cannot be filled in automatically. Save a backup with passwords before upgrading.
-- **Yaesu twin S-meter (mode 10: FT-450/950/2000/5000/9000).** Uses Hamlib calibration curves, so local S-meter needle
-  deflection may differ slightly from stock.
-- **Fallback MAC address.** Units without a valid factory MAC default to the locally administered address
-  `02:00:00:00:00:00`. Valid factory MAC addresses are left unchanged.
+- **RemoteRig DDNS.** Account details already stored on the unit keep working. OpenRRC cannot create or restore a RemoteRig
+  DDNS account, so if the details are lost, for example after a factory reset, you need a settings backup to get
+  them back.
+- **S-meter in Yaesu twin mode (mode 10: FT-450/950/2000/5000/9000).** OpenRRC uses calibration curves from Hamlib, so the
+  S-meter on the local radio may read slightly differently than with stock firmware.
+- **MAC address.** A unit without a valid factory MAC address uses `02:00:00:00:00:00`. Valid factory addresses are not
+  changed.
 
 ## New features and improvements
 
 ### New features
 
-- **Program mode 20 ("Kenwood CAT controller").** Runs the TS-590 twin link (mode 18) without twin emulation, for a CAT
-  controller such as ARCI at the control end. CAT passes unchanged by default, with an optional filter and selectable
-  reply pass-through groups on the **CAT controller** web page or console radio menu. Requires OpenRRC on both units;
-  stock v2.95 ignores mode 20 until changed back. Program mode 18 is unchanged from v2.95.
-- **Audio stream toggle.** Turns off active audio streaming while keeping RTP keep-alives and PTT signaling active
-  (incoming peer audio is dropped). Useful for digital modes whose audio does not go through the RRC link. Available in
-  any program mode from the **Audio** web page or console radio menu.
-- **Audio mute by CAT command (mode 20).** A CAT controller can mute and release the audio stream with `RRM1;` and
-  `RRM0;`, and query it with `RRM;`. The mute ends with the call. See [the command description](docs/rrm_audio_mute.md).
-- **Local sidetone source switches.** Separate on/off switches for key input (straight key, external keyer, or USB
-  DTR), paddle, and WinKeyer on the **Keyer** web page (under **Sidetone**, Control unit only) and in the radio console
-  menu (`k`, `p`, `w`). Setting **Sidetone Hz** to `0` still turns off all local sidetone.
-- **Expanded Dynamic DNS setup.** Adds web UI fields for custom update and IP-check servers (previously
-  serial-console-only), plus JavaScript presets for RemoteRig, No-IP, and Dynu (credentials and hostname must still be
-  entered). Debug output never logs account names, passwords, or Authorization headers. Requests use User-Agent
-  `OpenRRC - RRC-1258 - <version>`, and DNS status checks fall back to `example.com` when no SIP contact name is set.
-  DDNS updates use unencrypted HTTP, and provider compatibility has not been verified with real accounts.
-- **Web UI Device role setting.** Replaces the legacy `/setrrcdevice` GET URL with a **Device role** page (under
-  **Maintenance**) for primary web administrators (requires JavaScript and writable settings) to switch between Radio
-  and Control across all profiles without resetting defaults. See [Needs broader testing](#development-status)
-  regarding untested role swaps.
-- **Version and build identification.** Reports firmware version `3.0` (in Setup Manager, discovery replies, the
-  **Device info** web page, and system reports) while keeping the settings layout version at `2.95` so settings and
-  backups move freely between OpenRRC and stock firmware. Shows real build timestamps and the Git commit hash (`-dirty`
-  when built from uncommitted changes). Settings exports include `Firmware: OpenRRC`, and the console report prints
-  `firmware OpenRRC 3.0 (...)`; the **Device info** page omits the `Firmware` row because the page header already
-  states it.
+- **Program mode 20, "Kenwood CAT controller".** Lets you control a remote TS-590 with a CAT controller such as ARCI
+  instead of a second TS-590. It is based on the TS-590 twin mode (mode 18). CAT commands pass through unchanged by default,
+  and you can turn on a filter on the **CAT controller** web page or in the console radio menu. Both units must run OpenRRC.
+  Stock firmware does not support mode 20, so choose another mode if you go back to it.
+- **Audio stream on/off.** Turns off the audio between the units while PTT and the connection keep working. This is useful for
+  digital modes when the audio does not go through the RRC. The setting is on the **Audio** web page and in the console radio
+  menu, and works in every program mode.
+- **Leave the radio on after a call.** Normally the Radio unit turns the radio off when a call ends or the connection is
+  lost. With this option it leaves the radio on, so you can keep using it for WSJT-X, for example. PTT is still released.
+  Turn it on from the **Radio** web page of the Radio unit, or press `5` and then `s` in the console radio menu. It is
+  available in program modes 1-4, 10, 12, 14-16, and 18-20. There are a few limits:
+  - If the radio gets its power through OUT0, OUT1, or OUT2, it can still turn off. These outputs turn off when a call ends,
+    unless they are set to On/Off. One example is a K3 with its power-on cable on an output set to Connect.
+  - The radio can still turn off if your own software sends a power-off command, or if the Radio unit restarts.
+  - Some radios may not turn off from the front panel while this option is on. If that happens, turn the option off first.
+- **Mute the audio with a CAT command (mode 20).** A CAT controller can mute the audio with `RRM1;`, unmute it with `RRM0;`,
+  and check the state with `RRM;`. The mute ends when the call ends. See [the command description](docs/rrm_audio_mute.md).
+- **Choose what triggers the local sidetone.** You can turn the sidetone on or off separately for the key input (straight
+  key, external keyer, or USB DTR), the paddle, and WinKeyer. The settings are on the **Keyer** web page of the Control unit
+  and in the console radio menu (`k`, `p`, `w`). To turn off all local sidetone, set **Sidetone Hz** to `0`.
+- **Easier Dynamic DNS setup.** You can now set custom update and IP-check servers from the web interface. Presets for
+  RemoteRig, No-IP, and Dynu fill in the server details, and you add your own login and hostname. Account names and
+  passwords are never written to the log. Please note that updates are sent over HTTP without encryption, and that we have
+  not tested the presets with real accounts.
+- **Device role page.** Switch a unit between Radio and Control from the web interface without losing your settings. The page
+  is under **Maintenance** and requires the main administrator login and JavaScript. It replaces the old `/setrrcdevice`
+  address. Role changes still [need broader testing](#development-status).
+- **Clear version information.** OpenRRC reports its own version, `3.0`, along with the build date and Git commit. The
+  settings format is still `2.95`, so you can move settings and backups between OpenRRC and stock firmware.
 
 #### Receive playout options
 
-On the **Audio** web page (under **Receive playout**) or the console audio menu (`p`, `n`, `j`; press `r` to view
-receive statistics). Receive side only; outgoing audio is unchanged. Each unit sets its own options, and changes apply
-from the next call.
+These options control how a unit plays the audio it receives. They do not change the audio it sends. Set them separately on
+each unit, on the **Audio** web page under **Receive playout** or in the console audio menu (`p`, `n`, `j`). Changes take
+effect on the next call. Press `r` in the audio menu to see receive statistics.
 
-| Option | Default | Behavior |
+| Option | Default | What it does |
 |---|---|---|
-| Smooth playout | On | Keeps audio timing when a packet is lost and fades instead of clicking; no longer replays a frame when the unit is briefly busy. |
+| Smooth playout | On | Keeps the audio in time when a packet is lost, and fades the audio instead of clicking. |
 | Loss concealment | Off | Fills short gaps with quiet noise. |
-| Adaptive delay | Off | Starts at the configured jitter delay and follows the link: raises delay after late packets or underruns, lowers it when the link is calm, and corrects clock drift by dropping or repeating a packet. The PTT release hold covers the highest delay. |
+| Adaptive delay | Off | Adjusts the delay to the connection. The delay goes up when packets arrive late and comes down when the connection is stable. It also corrects for small clock differences between the units by dropping or repeating a packet. |
 
 ### Reliability and security improvements
 
-None of these changes affect compatibility with stock units:
+These changes do not affect compatibility with stock units:
 
-- **Protocol and I/O hardening.** Stricter bounds checks and input validation across RTP, STUN, radio control, USB/HID,
-  serial/UART, and audio tones prevent stale-buffer reads, buffer overruns, jitter-queue corruption, truncated long
-  frames, and UART ring hangs. STUN uses random transaction IDs, RFC 3489 change-request bits, and compares both address
-  and port.
-- **Web and service hardening.** Rejects concurrent uploads cleanly and removes legacy vendor service routes (reset a
-  lost web login from the serial console instead).
-- **Audio and clock.** Cleaner tone generation without interpolation distortion, and a 6-hour SNTP sync interval.
-- **Stock SIP compatibility.** The SIP parser intentionally keeps stock quirks (such as ignoring the Request-URI) so
-  stock peers stay compatible.
+- **Safer handling of incoming data.** OpenRRC checks the length and content of network, serial, and USB data more strictly.
+  This prevents buffer overruns, corrupted audio queues, cut-off long frames, and serial ports that stop responding.
+- **Safer web interface.** If two people upload a file at the same time, the second upload is rejected cleanly. Hidden vendor
+  service pages are gone. If you lose your web login, reset it from the serial console.
+- **Better STUN support.** Requests use random IDs, and OpenRRC checks both the address and the port in the replies.
+- **Cleaner tones and regular time updates.** Tones have less distortion, and the clock syncs over SNTP every 6 hours.
 
 ## Roadmap
 
-Current priorities and ideas under consideration (not committed milestones):
+These are current priorities and ideas, not promises:
 
-- **Broader hardware and mode validation.** Testing remaining program modes, audio codecs, Wi-Fi, and additional
-  hardware revisions and bootloaders.
-- **On-chip codec DSP and audio.** Exposing the Wolfson WM8510/WM8985 hardware DSP features (ALC, noise gate, notch
-  filter, limiter, and EQ on the WM8985) and exploring wideband G.722 for OpenRRC-to-OpenRRC links.
-- **Upgraded network stack.** Upgrading lwIP for IPv6, mDNS, and maintained network services.
-- **Single-unit workflows.** Using a radio-side unit directly without a paired control unit (such as TCP CAT control and
-  network WinKeyer), along with lightweight status APIs and external I/O automation.
+- **More testing.** Test the remaining program modes, audio codecs, hardware revisions, and bootloaders, as well as Wi-Fi.
+- **Better audio.** Use features built into the audio chip, such as automatic level control, a noise gate, a notch filter,
+  and an equalizer, depending on the hardware revision. We may also add wideband G.722 audio between OpenRRC units.
+- **Newer network software.** Update lwIP to support IPv6 and mDNS.
+- **Using one unit by itself.** Connect directly to the Radio unit without a Control unit, for example for CAT control over
+  TCP or a network WinKeyer. We are also considering a simple status API and automation for the external inputs and outputs.
 
 ## Independence and interoperability
 
@@ -207,8 +209,8 @@ identifiers, such as the SDP session name, are retained where necessary for inte
 | `test` | Host unit tests (one suite per module) |
 | `tools` | Image wrapper (`mkimage.py`), bootloader image (`mkboot.py`), logo and web asset generators, lwIP download (`get_lwip.sh`), TS-590 twin link simulator (`twin_sim`), web UI preview (`web_preview`) |
 
-The protocol and application code has no direct hardware or OS calls. Each module talks to the platform through a small
-HAL struct, so it can be built and tested on a PC.
+The protocol and application code does not access the hardware or operating system directly. Each module uses a small
+hardware abstraction layer (HAL), so it can be built and tested on a PC.
 
 ## Building
 
@@ -220,14 +222,13 @@ cmake --build build/linux -j8
 (cd build/linux && ctest)
 ```
 
-Build with Clang on Linux/PC (GCC Debug builds currently trip `-Wformat-truncation` under `-Werror`). Public builds run
-the standalone unit test suites automatically; suites that need optional reference vectors, which are not part of this
-repository, are skipped.
+Use Clang on Linux. GCC debug builds currently fail with a `-Wformat-truncation` warning, because warnings are treated as
+errors. Some test suites need reference data that is not part of this repository, and they are skipped automatically.
 
 ### LPC2387 image
 
-The ARM port requires GNU Tools for ARM Embedded **4.6-2012-q4-update**
-(`gcc-arm-none-eabi-4_6-2012q4-20121016.tar.bz2`, Linux binaries) and lwIP **1.2.0** under Linux or WSL.
+To build the firmware image, you need Linux or WSL, GNU Tools for ARM Embedded **4.6-2012-q4-update**
+(`gcc-arm-none-eabi-4_6-2012q4-20121016.tar.bz2`, Linux binaries), and lwIP **1.2.0**.
 
 ```sh
 # Download lwIP 1.2.0 to third_party/lwip-1.2.0 (SHA-256 checked)
@@ -243,15 +244,17 @@ sh src/port/lpc2387/build.sh
 SPI_FLASH_READONLY=1 sh src/port/lpc2387/build.sh
 ```
 
-- Output files are written to `build/port-lpc2387/OpenRRC-<version>-<commit>.{elf,bin,img,map}` (with an `-ro` suffix
-  for read-only builds).
-- The default read-write build has been tested on hardware revisions 5 and 8. Use the read-only build
-  (`SPI_FLASH_READONLY=1`) when trying an untested hardware revision.
-- `<version>` comes from `src/util/firmware_version.h` (`3.0`); `<commit>` is the short Git hash (`-dirty` if tracked
-  files differ). Install only the `.img` file (`.bin` is raw; `.elf` and `.map` are for debugging and contain local
-  build paths).
-- Builds are reproducible from the commit timestamp (or `BUILD_TIMESTAMP`); dirty trees use the current time.
-- Override defaults with `TOOLCHAIN` and `LWIP_DIR` (set `LWIP_DIR=""` to build without networking).
+- The build writes `OpenRRC-<version>-<commit>.elf`, `.bin`, `.img`, and `.map` to `build/port-lpc2387/`. Names of read-only
+  builds end in `-ro`.
+- Install only the `.img` file. The `.bin` file is the raw binary. The `.elf` and `.map` files are for debugging and contain
+  paths from your computer.
+- The standard read-write build has been tested on hardware revisions 5 and 8. For any other revision, start with the
+  read-only build.
+- `<version>` comes from `src/util/firmware_version.h`, and `<commit>` is the short Git hash. If you have uncommitted changes
+  to tracked files, `-dirty` is added to the hash.
+- Building the same commit again gives an identical image, because the build uses the commit time as its timestamp. You can
+  set your own with `BUILD_TIMESTAMP`. Builds with uncommitted changes use the current time.
+- To use a different toolchain or lwIP folder, set `TOOLCHAIN` or `LWIP_DIR`. Set `LWIP_DIR=""` to build without networking.
 
 ## License
 

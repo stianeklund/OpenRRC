@@ -1057,6 +1057,65 @@ static void mode4_yaesu_power_commands(void)
     CHECK_EQ_INT(0, f.com2_out_len);   /* nothing without the setting */
 }
 
+/* OpenRRC option "leave radio on": the end of a call sends no power-off and keeps the power line; PTT is not part of it. */
+static void leave_radio_on_after_call(void)
+{
+    static const uint8_t MODES[] = {MODES_A_SERIAL_CAT, 1, 3};
+    struct fake f;
+    struct modes_a m;
+
+    for (size_t i = 0; i < sizeof MODES; ++i) {
+        for (int end = 0; end < 2; ++end) {
+            for (int leave = 0; leave < 2; ++leave) {
+                setup(&f, &m, MODES[i], false);
+                m.cfg.yaesu_power_onoff = true;
+                m.cfg.leave_radio_on = leave != 0;
+                modes_a_periodic(&m);
+                CHECK(f.p130);
+                feed(&f, "ID;", 3);
+                modes_a_serial_rx(&m);
+                f.com0_out_len = f.com2_out_len = 0;
+                f.state = end == 0 ? SIP_STATE_IDLE : SIP_STATE_ERROR;
+                modes_a_periodic(&m);
+                CHECK_EQ_INT(leave, f.p130);
+                CHECK_EQ_INT(MODES[i] == MODES_A_SERIAL_CAT && !leave ? 8 : 0, f.com2_out_len);
+                CHECK_EQ_INT(0, f.com0_out_len);
+                CHECK(!m.radio_up);
+            }
+        }
+    }
+    /* no call since the restart: the option does not raise the line */
+    setup(&f, &m, MODES_A_SERIAL_CAT, false);
+    m.cfg.leave_radio_on = true;
+    f.state = SIP_STATE_IDLE;
+    modes_a_periodic(&m);
+    CHECK(!f.p130);
+}
+
+static void leave_radio_on_mode2_does_not_press_the_button(void)
+{
+    struct fake f;
+    struct modes_a m;
+
+    for (int end = 0; end < 2; ++end) {
+        setup(&f, &m, MODES_A_IC7100, false);
+        m.cfg.leave_radio_on = true;
+        m.in.sense_8v = true;
+        modes_a_periodic(&m);
+        CHECK(m.radio_up);
+        f.state = end == 0 ? SIP_STATE_IDLE : SIP_STATE_ERROR;
+        for (int i = 0; i < 60; ++i) {
+            modes_a_periodic(&m);
+            CHECK_EQ_INT(0, f.p326);
+        }
+        CHECK(!m.radio_up);
+        f.state = SIP_STATE_IN_CALL;       /* the next call finds the radio on: still no press */
+        modes_a_periodic(&m);
+        CHECK_EQ_INT(0, f.p326);
+        CHECK(m.radio_up);
+    }
+}
+
 /* Mode 4 handlers run for modes 10 and 14 (peer fallback): where the power strings go. */
 static void fallback_hangup(struct fake *f, struct modes_a *m)
 {
@@ -1358,6 +1417,8 @@ int main(void)
     RUN(mode4_not_in_call_sends_nothing);
     RUN(mode4_udp_is_cut_at_first_semicolon);
     RUN(mode4_yaesu_power_commands);
+    RUN(leave_radio_on_after_call);
+    RUN(leave_radio_on_mode2_does_not_press_the_button);
     RUN(fallback_power_routing);
     RUN(fallback_init_does_not_touch_pins);
     RUN(fallback_k3_twin_reports_no_8v);

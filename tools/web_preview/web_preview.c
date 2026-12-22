@@ -129,6 +129,7 @@ int main(int argc, char **argv)
     snap->is_panel = panel;
     snap->hw_rev = 7;
     snap->auth = HTTP_AUTH_PRIMARY;
+    snap->leave_radio_on = audio && !snap->is_panel ? WEB_LEAVE_RADIO_ON_OFF : WEB_LEAVE_RADIO_ON_NONE;
     snap->audio_off = audio ? 0 : WEB_AUDIO_OFF_NONE;
     snap->rx_playout = audio ? WEB_RX_SMOOTH : WEB_RX_PLAYOUT_NONE;
     snap->sidetone_sources = WEB_ST_KEY_INPUT | WEB_ST_PADDLE | WEB_ST_WINKEYER;

@@ -100,10 +100,15 @@ struct radio_modes_env {
     bool ic7100_usb;
     uint8_t negotiated_quality;
     bool keep_radio_on;
+    bool leave_radio_on;          /* OpenRRC option, radio unit: the end of a call does not switch the radio off, read live */
     bool keyer_speed_sync;
     bool call_inhibit;
     uint8_t ts590_pass;           /* OpenRRC option of program mode 20 (enum modes_d_ts590_pass), read live */
 };
+
+/* True for the program modes in which the radio unit itself switches the radio off at the end of a call and can leave it on.
+ * Not modes 6 and 13: there the line that holds the radio on is also released with PTT, and PTT must always drop. */
+bool radio_modes_can_leave_on(uint8_t program_mode);
 
 struct radio_modes {
     struct radioctrl rc;          /* the handlers recover this struct from &rc: keep it a member */

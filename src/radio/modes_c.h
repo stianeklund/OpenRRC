@@ -74,6 +74,7 @@ struct mc_env {
     bool debug_sip;           /* log incoming SIP radio data */
     bool slow_poll;           /* "mode-10 debug" toggle: 10 s poll, 12 s timeout */
     bool keep_radio_on;       /* mode 11 panel: latch the call after the first power request */
+    bool leave_radio_on;      /* OpenRRC option, radio unit: the end of a call does not switch the radio off (modes 10, 12, 14) */
     bool keyer_speed_sync;    /* mode 14 panel: forward the radio's keyer speed */
     bool keyer_ptt;           /* mode 10 panel: PTT held by the keyer */
     bool local_power_on;      /* panel: debounced power state of the local rig */

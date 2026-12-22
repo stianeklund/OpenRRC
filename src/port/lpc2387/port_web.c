@@ -358,6 +358,24 @@ static bool audio_off_set(void *ctx, bool off)
     return !app->flash.read_only && app_options_save(app);
 }
 
+/* OpenRRC option: leave the radio on when a call ends (Radio page), the value the console radio menu sets with key 5. */
+static enum web_leave_radio_on leave_radio_on_get(void *ctx)
+{
+    const struct app *app = self(ctx)->app;
+
+    if (!app_leave_radio_on_offered(app))
+        return WEB_LEAVE_RADIO_ON_NONE;
+    return app_leave_radio_on_get(app) ? WEB_LEAVE_RADIO_ON_ON : WEB_LEAVE_RADIO_ON_OFF;
+}
+
+static bool leave_radio_on_set(void *ctx, bool leave)
+{
+    struct app *app = self(ctx)->app;
+
+    app_leave_radio_on_set(app, leave);
+    return !app->flash.read_only && app_options_save(app);
+}
+
 /* OpenRRC options: per-source local sidetone switches (Keyer page), the same bits the console radio menu sets with k, p, w. */
 _Static_assert((int)WEB_ST_KEY_INPUT == (int)OPENRRC_SIDETONE_KEY_INPUT &&
                    (int)WEB_ST_PADDLE == (int)OPENRRC_SIDETONE_PADDLE &&
@@ -431,6 +449,8 @@ void port_web_env_fill(struct web_env *env, struct port_web_ctx *ctx)
     env->ts590_pass_set = ts590_pass_set;
     env->audio_off_get = audio_off_get;
     env->audio_off_set = audio_off_set;
+    env->leave_radio_on_get = leave_radio_on_get;
+    env->leave_radio_on_set = leave_radio_on_set;
     env->rx_playout_get = rx_playout_get;
     env->rx_playout_set = rx_playout_set;
     env->sidetone_sources_get = sidetone_sources_get;

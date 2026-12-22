@@ -118,7 +118,7 @@ static void setup(struct modes_d *m, uint8_t mode, bool cp, uint32_t baud)
         ctx_of(&fk), h_read, h_write, h_flush, h_udp, h_sw, h_pin, h_led, h_mute, h_info, h_hangup,
         h_call, h_answer, h_codec, h_alive, h_rdisc, h_v8stat, h_v8start, h_v8stop, h_log, NULL, NULL, NULL, NULL,
         h_rtp_mute};
-    struct modes_d_config cfg = {cp, baud, 3, false, 0, true, false, 0, 0, 0};
+    struct modes_d_config cfg = {cp, baud, 3, false, 0, true, false, 0, 0, 0, false};
     CHECK(modes_d_init(m, mode, &cfg, &hal));
     m->in.call_state = 2;
     m->in.link_ready = true;
@@ -344,6 +344,67 @@ static void ft857_periodic_radio_site(void)
     CHECK(fk.power_key);
     for (int i = 0; i < 60; ++i) modes_d_periodic(&m);
     CHECK(!fk.power_key);
+}
+
+/* OpenRRC option "leave radio on": the key stays released when the call ends, and when the next call finds the radio on. */
+static void leave_radio_on_power_key(void)
+{
+    static const uint8_t MODES[] = {15, 16};
+
+    for (size_t i = 0; i < 2 * sizeof MODES; ++i) {
+        struct modes_d m;
+        setup(&m, MODES[i / 2], false, 9600);
+        m.cfg.leave_radio_on = true;
+        m.in.call_state = 2;
+        m.in.p325 = true;
+        modes_d_periodic(&m);
+        CHECK(m.radio_seen_on);
+        m.in.call_state = i % 2 == 0 ? 0 : 6;
+        for (int n = 0; n < 60; ++n) {
+            modes_d_periodic(&m);
+            CHECK(!fk.power_key);
+        }
+        CHECK(!m.radio_seen_on);
+        m.in.call_state = 3;
+        modes_d_periodic(&m);
+        m.in.call_state = 2;
+        modes_d_periodic(&m);
+        CHECK(!fk.power_key);
+        CHECK(m.radio_seen_on);
+        m.in.p325 = false;                    /* switched off at the radio: a call still switches it on */
+        modes_d_periodic(&m);
+        CHECK(fk.power_key);
+    }
+}
+
+static void leave_radio_on_power_line(void)
+{
+    static const uint8_t MODES[] = {18, 19, 20};
+
+    for (size_t i = 0; i < 2 * sizeof MODES; ++i) {
+        struct modes_d m;
+        setup(&m, MODES[i / 2], false, 4800);
+        m.cfg.leave_radio_on = true;
+        const uint8_t end = i % 2 == 0 ? 0 : 6;
+        m.in.call_state = end;
+        modes_d_periodic(&m);
+        CHECK(!fk.power_key);                 /* no call since the restart: the line is not raised */
+        m.in.call_state = 2;
+        modes_d_periodic(&m);
+        CHECK(fk.power_key);
+        m.radio_on = true;
+        modes_d_periodic(&m);
+        fk.com_len = 0;
+        m.in.call_state = end;
+        modes_d_periodic(&m);
+        CHECK_EQ_INT(0, fk.com_len);
+        CHECK(fk.power_key);
+        CHECK(!m.radio_seen_on);
+        if (MODES[i / 2] != 19) {
+            CHECK(!m.radio_on);
+            CHECK(!m.remote_init_done);
+        }
+    }
 }
 
 static void ft857_periodic_control_panel(void)
@@ -1573,6 +1634,8 @@ int main(void)
     RUN(ft857_unpowered_clears_state);
     RUN(ft857_frame_mode);
     RUN(ft857_periodic_radio_site);
+    RUN(leave_radio_on_power_key);
+    RUN(leave_radio_on_power_line);
     RUN(ft857_periodic_control_panel);
     RUN(ft100_framing);
     RUN(ftm350_control_panel_mute_tracking);

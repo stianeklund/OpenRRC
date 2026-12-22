@@ -830,6 +830,36 @@ static void put_audio_stream(struct html_sink *out, const struct web_snapshot *s
                        "};\n}</script>\n");
 }
 
+/* OpenRRC option (deviation from v2.95) on the Radio page of a radio unit: the end of a call does not switch the radio off. A form
+ * of its own like the audio stream option ("leave=1" leaves the radio on). */
+static void put_leave_radio_on(struct html_sink *out, const struct web_snapshot *snap)
+{
+    const bool on = snap->leave_radio_on == WEB_LEAVE_RADIO_ON_ON;
+    html_sink_printf(out, "<h2>Radio power</h2>\n<form id=\"lr\"><table border=\"0\"><tr><td>Leave radio on after a call</td><td>"
+                          "<input type=\"submit\" id=\"lr-v\" value=\"%s\" class=\"%s\"></td></tr></table>"
+                          "<span id=\"lr-r\" role=\"status\"></span>", on ? "ON" : "OFF", on ? "ok" : "bad");
+    html_sink_put(out, "<p class=\"sub\">On: when the call ends or the link is lost, this unit does not switch the radio off: it sends no "
+                       "power-off command, does not press the power key and keeps the radio's power line on. PTT is still released.</p>"
+                       "<p class=\"sub\">The radio can still go off if it is powered through OUT0, OUT1 or OUT2 (for example an output "
+                       "set to Connect), if your software sends a power-off command, or if this unit restarts. A radio held on by its "
+                       "power line may not switch off at its front panel: turn this option off first. "
+                       "A click applies at once and is kept after a restart.</p></form>\n"
+                       "<script>{\n");
+    html_sink_put(out, ACTION_JS);
+    html_sink_put(out, "const b = document.getElementById('lr-v'), r = document.getElementById('lr-r');\n"
+                       "const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
+                       "document.getElementById('lr').onsubmit = async (e) => {\n"
+                       "  e.preventDefault();\n"
+                       "  const on = b.value !== 'ON';\n"
+                       "  try {\n"
+                       "    const s = (await act('/radio-power', 'radio-power', 'leave=' + (on ? 1 : 0))).status;\n"
+                       "    if (s !== 200 && s !== 202) return say('Error: not applied. Log in again and retry.', true);\n"
+                       "    b.value = on ? 'ON' : 'OFF'; b.className = on ? 'ok' : 'bad';\n"
+                       "    say(s === 200 ? 'Saved.' : 'Applied, but not saved: it is lost at the next restart.');\n"
+                       "  } catch (_) { say('Error: connection lost.', true); }\n"
+                       "};\n}</script>\n");
+}
+
 /* OpenRRC receive playout options (not in v2.95), at the top of the Audio page after the audio stream option, above the settings
  * form. One ON/OFF button each, like the I/O page outputs: a click saves all three to
  * the OpenRRC options record (POST /rx-playout, "rx=" and three digits). They take effect on the next call. The script sits
@@ -1045,6 +1075,8 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
     }
     /* The OpenRRC audio options have forms of their own (they go to the OpenRRC options record and apply at once, without
      * Submit or Apply changes). They come first, so the settings form ends the page with its Submit button. */
+    if (page == WEB_PAGE_RADIO && snap->leave_radio_on != WEB_LEAVE_RADIO_ON_NONE)
+        put_leave_radio_on(out, snap);
     if (page == WEB_PAGE_AUDIO && snap->audio_off != WEB_AUDIO_OFF_NONE)
         put_audio_stream(out, snap);
     if (page == WEB_PAGE_AUDIO && snap->rx_playout != WEB_RX_PLAYOUT_NONE)

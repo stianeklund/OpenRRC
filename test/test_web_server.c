@@ -36,6 +36,9 @@ struct fake {
     bool pass_save_fails;
     int pass_sets;
     bool audio_off, audio_save_fails;
+    enum web_leave_radio_on leave_on;
+    bool leave_save_fails;
+    int leave_sets;
     int audio_sets;
     uint8_t rx_bits;               /* receive playout options, WEB_RX_* */
     bool rx_save_fails;
@@ -843,6 +846,25 @@ static struct fake *alloc_audio_fake(bool off)
     return f;
 }
 
+static enum web_leave_radio_on fk_leave_get(void *ctx) { return ((struct fake *)ctx)->leave_on; }
+
+static bool fk_leave_set(void *ctx, bool leave)
+{
+    struct fake *f = ctx;
+    ++f->leave_sets;
+    f->leave_on = leave ? WEB_LEAVE_RADIO_ON_ON : WEB_LEAVE_RADIO_ON_OFF;
+    return !f->leave_save_fails;
+}
+
+static struct fake *alloc_leave_fake(enum web_leave_radio_on state)
+{
+    struct fake *f = alloc_fake(8192);
+    f->web.env.leave_radio_on_get = fk_leave_get;
+    f->web.env.leave_radio_on_set = fk_leave_set;
+    f->leave_on = state;
+    return f;
+}
+
 static uint8_t fk_rx_get(void *ctx) { return ((struct fake *)ctx)->rx_bits; }
 
 static bool fk_rx_set(void *ctx, uint8_t bits)
@@ -958,6 +980,75 @@ static void test_audio_stream_post(void)
     post_form(f, 0, "/audio-stream", "audio=1", ACTION);   /* a locked unit needs the login */
     CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
     CHECK(!f->audio_off);
+    free(f);
+}
+
+/* OpenRRC option "leave radio on": an ON/OFF button on the Radio page, only where the platform offers it. */
+static void test_leave_radio_on_page(void)
+{
+    struct fake *f = alloc_leave_fake(WEB_LEAVE_RADIO_ON_OFF);
+    get(f, 0, "/settings.htm?P1", NULL);
+    const char *page = answer(f, 0);
+    const char *toggle = strstr(page, "<input type=\"submit\" id=\"lr-v\" value=\"OFF\" class=\"bad\">");
+    const char *setfrm = strstr(page, "<form id=\"setfrm\"");
+    CHECK(toggle != NULL && setfrm != NULL && toggle < setfrm);
+    get(f, 1, "/settings.htm?P3", NULL);
+    CHECK(strstr(answer(f, 1), "lr-v") == NULL);
+    free(f);
+
+    f = alloc_leave_fake(WEB_LEAVE_RADIO_ON_ON);
+    get(f, 0, "/settings.htm?P1", NULL);
+    CHECK(strstr(answer(f, 0), "<input type=\"submit\" id=\"lr-v\" value=\"ON\" class=\"ok\">") != NULL);
+    free(f);
+
+    f = alloc_leave_fake(WEB_LEAVE_RADIO_ON_NONE);
+    get(f, 0, "/settings.htm?P1", NULL);
+    CHECK(strstr(answer(f, 0), "lr-v") == NULL);
+    free(f);
+}
+
+static void test_leave_radio_on_post(void)
+{
+    static const char ACTION[] = "X-OpenRRC-Action: radio-power\r\n";
+    struct fake *f = alloc_leave_fake(WEB_LEAVE_RADIO_ON_OFF);
+    post_form(f, 0, "/radio-power", "leave=1", NULL);
+    CHECK(strstr(answer(f, 0), "403 Forbidden") != NULL);
+    post_form(f, 1, "/radio-power", "leave=1", "X-OpenRRC-Action: audio-stream\r\n");
+    CHECK(strstr(answer(f, 1), "403 Forbidden") != NULL);
+    post_form(f, 2, "/radio-power", "leave=2", ACTION);
+    CHECK(strstr(answer(f, 2), "400 Bad Request") != NULL);
+    post_form(f, 3, "/radio-power", "audio=1", ACTION);
+    CHECK(strstr(answer(f, 3), "400 Bad Request") != NULL);
+    CHECK_EQ_INT(0, f->leave_sets);
+    free(f);
+
+    f = alloc_leave_fake(WEB_LEAVE_RADIO_ON_OFF);
+    post_form(f, 0, "/radio-power", "leave=1", ACTION);
+    CHECK(strstr(answer(f, 0), "200 Saved") != NULL);
+    CHECK_EQ_INT(WEB_LEAVE_RADIO_ON_ON, f->leave_on);
+    f->leave_save_fails = true;
+    post_form(f, 1, "/radio-power", "leave=0", ACTION);
+    CHECK(strstr(answer(f, 1), "202 Applied, not saved") != NULL);
+    CHECK_EQ_INT(WEB_LEAVE_RADIO_ON_OFF, f->leave_on);
+    free(f);
+
+    f = alloc_fake(8192);                                /* no platform support */
+    post_form(f, 0, "/radio-power", "leave=1", ACTION);
+    CHECK(strstr(answer(f, 0), "503") != NULL);
+    free(f);
+
+    f = alloc_leave_fake(WEB_LEAVE_RADIO_ON_NONE);       /* control unit, or a mode without it */
+    post_form(f, 0, "/radio-power", "leave=1", ACTION);
+    CHECK(strstr(answer(f, 0), "503") != NULL);
+    CHECK_EQ_INT(0, f->leave_sets);
+    free(f);
+
+    f = alloc_leave_fake(WEB_LEAVE_RADIO_ON_OFF);
+    settings_set_string(&f->settings, SETTING_WEBUSR1, "admin");
+    settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
+    post_form(f, 0, "/radio-power", "leave=1", ACTION);
+    CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
+    CHECK_EQ_INT(0, f->leave_sets);
     free(f);
 }
 
@@ -1553,6 +1644,8 @@ int main(void)
     RUN(test_twin_cat_post);
     RUN(test_audio_stream_on_audio_page);
     RUN(test_audio_stream_post);
+    RUN(test_leave_radio_on_page);
+    RUN(test_leave_radio_on_post);
     RUN(test_rx_playout_on_audio_page);
     RUN(test_rx_playout_post);
     RUN(test_sidetone_sources_on_keyer_page);

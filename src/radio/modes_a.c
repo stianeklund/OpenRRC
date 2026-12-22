@@ -1031,7 +1031,7 @@ static void power_string(struct modes_a *m, const char *text, bool k3_rule)
 /* Power-off states 0 and 6: send the power-off strings, twice each. */
 static void radio_power_off(struct modes_a *m)
 {
-    if (m->mode != MODES_A_SERIAL_CAT)
+    if (m->mode != MODES_A_SERIAL_CAT || m->cfg.leave_radio_on)
         return;
     if (m->cfg.yaesu_power_onoff || program_mode(m) == PROGRAM_MODE_FT450_TWIN) {
         power_string(m, "PS0;", false);
@@ -1041,6 +1041,13 @@ static void radio_power_off(struct modes_a *m)
         power_string(m, "PS0;", true);
         power_string(m, "PS0;", true);
     }
+}
+
+/* The power line drops when there is no call. With "leave radio on" it keeps its level: low after a restart, high after a call. */
+static void power_line_off(struct modes_a *m)
+{
+    if (!m->cfg.leave_radio_on)
+        m->hal.pin_set(m->hal.ctx, MODES_A_PIN_OUT_P130, false);
 }
 
 static void radio_supervise_cat(struct modes_a *m, int cs)
@@ -1055,7 +1062,7 @@ static void radio_supervise_cat(struct modes_a *m, int cs)
             m->silence_ticks = 0;
         }
         set_idle_led(m, MODES_A_LED_OFF);
-        m->hal.pin_set(m->hal.ctx, MODES_A_PIN_OUT_P130, false);
+        power_line_off(m);
         break;
     case SIP_STATE_IN_CALL:
         m->radio_up = true;
@@ -1083,7 +1090,7 @@ static void radio_supervise_cat(struct modes_a *m, int cs)
             radio_power_off(m);
         m->radio_up = false;
         show_error_led(m);
-        m->hal.pin_set(m->hal.ctx, MODES_A_PIN_OUT_P130, false);
+        power_line_off(m);
         break;
     default:
         break;
@@ -1147,7 +1154,7 @@ static void radio_supervise_ic7100(struct modes_a *m, int cs)
     }
     switch (cs) {
     case SIP_STATE_IDLE:
-        if (m->in.sense_8v && m->retry_timer != 0) {
+        if (m->in.sense_8v && m->retry_timer != 0 && !m->cfg.leave_radio_on) {
             say(m, 0, "R-> no call, radio off");
             pin_p326(m, true);
         } else {
@@ -1185,7 +1192,7 @@ static void radio_supervise_ic7100(struct modes_a *m, int cs)
         }
         break;
     case SIP_STATE_ERROR:
-        if (m->in.sense_8v && m->retry_timer != 0) {
+        if (m->in.sense_8v && m->retry_timer != 0 && !m->cfg.leave_radio_on) {
             say(m, 0, "R-> call error, radio off");
             pin_p326(m, true);
         } else {

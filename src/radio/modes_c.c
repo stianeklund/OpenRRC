@@ -472,6 +472,22 @@ static void ps_off_twice(const struct mc_ctx *ctx)
     ser_write_str(ctx, CAT_PS_OFF);
 }
 
+/* Radio unit, no call any more: switch the radio off, unless the OpenRRC option "leave radio on" is set. The power line then
+ * keeps its level: low after a restart, high after a call. */
+static void unit_ps_off(const struct mc_ctx *ctx)
+{
+    if (!ctx->env.leave_radio_on) {
+        ps_off_twice(ctx);
+    }
+}
+
+static void unit_power_line_off(const struct mc_ctx *ctx)
+{
+    if (!ctx->env.leave_radio_on) {
+        radio_power(ctx, false);
+    }
+}
+
 static void sip_data_common(struct mc_ctx *ctx, const char *body)
 {
     if (ctx->env.ctrl_panel && strcmp(body, "RemoteDisconnect") == 0 && in_call(ctx)) {
@@ -1854,7 +1870,7 @@ static void unit_basic(struct mc_ctx *ctx, int call)
         switch (call) {
         case MC_CALL_IDLE:
             if (ctx->radio_flag) {
-                if (sense) {
+                if (sense && !ctx->env.leave_radio_on) {
                     logf_(ctx, "R-> no call, radio off");
                     key_pin(ctx, true);
                 } else {
@@ -1875,14 +1891,14 @@ static void unit_basic(struct mc_ctx *ctx, int call)
             break;
         case MC_CALL_RINGING:
             if (answer_call(ctx)) {
-                key_pin(ctx, true);
+                key_pin(ctx, !(sense && ctx->env.leave_radio_on));   /* a radio left on needs no key press */
                 ctx->radio_flag = false;
                 led_idle(ctx);
             }
             break;
         case MC_CALL_ERROR:
             if (ctx->radio_flag) {
-                if (sense) {
+                if (sense && !ctx->env.leave_radio_on) {
                     logf_(ctx, "R-> call error, radio off");
                     key_pin(ctx, true);
                 } else {
@@ -1995,12 +2011,12 @@ static void yaesu_periodic(struct mc_ctx *ctx)
         case MC_CALL_IDLE:
             if (ctx->radio_flag) {
                 ctx->activity = 0;
-                ps_off_twice(ctx);
+                unit_ps_off(ctx);
                 ctx->radio_flag = false;
                 ctx->radio_alive = false;
             }
             led_idle(ctx);
-            radio_power(ctx, false);
+            unit_power_line_off(ctx);
             return;
         case MC_CALL_IN_CALL:
             ctx->radio_flag = true;
@@ -2008,6 +2024,9 @@ static void yaesu_periodic(struct mc_ctx *ctx)
             radio_power(ctx, true);
             if (!ctx->radio_alive) {
                 ser_write_str(ctx, CAT_PS_ON);
+                if (ctx->env.leave_radio_on) {
+                    ser_write_str(ctx, CAT_PS_POLL);   /* a radio that is on already need not answer PS1; */
+                }
                 ctx->init_index = 0;
                 ctx->init_done = false;
                 ctx->init_holdoff = INIT_HOLDOFF_UNIT_TICKS;
@@ -2036,12 +2055,12 @@ static void yaesu_periodic(struct mc_ctx *ctx)
             return;
         case MC_CALL_ERROR:
             if (ctx->radio_flag) {
-                ps_off_twice(ctx);
+                unit_ps_off(ctx);
                 ctx->radio_alive = false;
             }
             ctx->radio_flag = false;
             led_error(ctx);
-            radio_power(ctx, false);
+            unit_power_line_off(ctx);
             return;
         default:
             return;
@@ -2141,13 +2160,13 @@ static void k3_periodic(struct mc_ctx *ctx)
         switch (call) {
         case MC_CALL_IDLE:
             if (ctx->radio_flag) {
-                ps_off_twice(ctx);
+                unit_ps_off(ctx);
                 ctx->radio_alive = false;
                 ctx->activity = 0;
             }
             ctx->radio_flag = false;
             led_idle(ctx);
-            radio_power(ctx, false);
+            unit_power_line_off(ctx);
             break;
         case MC_CALL_IN_CALL:
             ctx->radio_flag = true;
@@ -2177,12 +2196,12 @@ static void k3_periodic(struct mc_ctx *ctx)
             break;
         case MC_CALL_ERROR:
             if (ctx->radio_flag) {
-                ps_off_twice(ctx);
+                unit_ps_off(ctx);
                 ctx->radio_alive = false;
             }
             ctx->radio_flag = false;
             led_error(ctx);
-            radio_power(ctx, false);
+            unit_power_line_off(ctx);
             break;
         default:
             break;

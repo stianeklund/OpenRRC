@@ -313,6 +313,35 @@ static void comm_timeout_extras(void)
     f.radio_tx_bytes = 0;
     rm.rc.mode.on_comm_timeout(&rm.rc);
     CHECK_EQ_INT(8, f.radio_tx_bytes); /* "PS0;" twice */
+
+    f.radio_tx_bytes = 0;
+    rm.env.leave_radio_on = true;      /* read live, no new select */
+    rm.rc.mode.on_comm_timeout(&rm.rc);
+    CHECK_EQ_INT(0, f.radio_tx_bytes);
+}
+
+/* OpenRRC option "leave radio on": it reaches the module of every mode that offers it, and PTT still drops with the call. */
+static void leave_radio_on_reaches_the_modes(void)
+{
+    static struct radio_modes rm;
+    struct fake f;
+
+    CHECK(!radio_modes_can_leave_on(RADIOCTRL_MODE_COUNT));
+    CHECK(!radio_modes_can_leave_on(255));
+    for (uint8_t mode = 0; mode < RADIOCTRL_MODE_COUNT; ++mode) {
+        const bool offered = mode == 1 || mode == 2 || mode == 3 || mode == 4 || mode == 10 || mode == 12 || mode == 14 ||
+                             mode == 15 || mode == 16 || mode >= 18;
+        CHECK_EQ_INT(offered, radio_modes_can_leave_on(mode));
+        setup(&rm, &f, mode, false);
+        rm.env.leave_radio_on = true;
+        radio_modes_select(&rm);
+        radio_modes_ptt(&rm, 1, mode != 2 && mode != 12);
+        f.pin[RC_PIN_RADIO_PTT] = mode != 11;
+        radio_modes_call_ended(&rm);
+        CHECK(rm.rc.mute_flag == 0 && !rm.rc.tx_flag);
+        if (mode != 2 && mode != 12 && !(mode == 7 && rm.rc.ic2725_flag))
+            CHECK_EQ_INT(mode == 11, f.pin[RC_PIN_RADIO_PTT]);
+    }
 }
 
 static void wake_consumes_latches(void)
@@ -1132,6 +1161,7 @@ int main(void)
     RUN(group_c_and_d_poll_read_com0);
     RUN(shared_byte_3c9);
     RUN(comm_timeout_extras);
+    RUN(leave_radio_on_reaches_the_modes);
     RUN(wake_consumes_latches);
     RUN(udp_rx_routes_by_group);
     RUN(udp_rx_hears_the_peer_only);

@@ -1148,10 +1148,20 @@ static void ts590_rs_init_step(struct modes_d *m)
 
 static void ts590_power_off(struct modes_d *m)
 {
-    radio_write_str(m, "PS0;");
-    radio_write_str(m, "PS0;");
     m->remote_init_done = false;
+    if (m->cfg.leave_radio_on)
+        return;
+    radio_write_str(m, "PS0;");
+    radio_write_str(m, "PS0;");
     dbg(m, "TS-590 power off sent");
+}
+
+/* Radio unit, modes 18 to 20: the power line drops when there is no call. With "leave radio on" it keeps its level: low after a
+ * restart, high after a call. */
+static void rs_power_line_off(struct modes_d *m)
+{
+    if (!m->cfg.leave_radio_on)
+        m->hal.pin_set(m->hal.ctx, MODES_D_PIN_POWER_KEY, false);
 }
 
 static void dec8(uint8_t *v)
@@ -1190,7 +1200,7 @@ static void ts590_periodic(struct modes_d *m)
             }
             m->radio_seen_on = false;
             led1(m, MODES_D_LED_OFF);
-            m->hal.pin_set(m->hal.ctx, MODES_D_PIN_POWER_KEY, false);
+            rs_power_line_off(m);
             return;
         case 2:
             m->radio_seen_on = true;
@@ -1223,7 +1233,7 @@ static void ts590_periodic(struct modes_d *m)
             }
             m->radio_seen_on = false;
             blink_err_led(m);
-            m->hal.pin_set(m->hal.ctx, MODES_D_PIN_POWER_KEY, false);
+            rs_power_line_off(m);
             return;
         default:
             return;
@@ -1422,7 +1432,7 @@ static void ft_rs_periodic(struct modes_d *m)
     const uint8_t s = m->in.call_state;
     if (m->hold)
         --m->hold;
-    const bool key_held = m->in.p325 && m->hold;
+    const bool key_held = m->in.p325 && m->hold && !m->cfg.leave_radio_on;   /* the key switches a radio that is on off */
     switch (s) {
     case 0:
         if (m->in.p325 && key_held) {
@@ -1575,7 +1585,7 @@ static void ic8100_periodic(struct modes_d *m)
                 m->hal.set_cat_alive(m->hal.ctx, 0);
             }
             led1(m, MODES_D_LED_OFF);
-            m->hal.pin_set(m->hal.ctx, MODES_D_PIN_POWER_KEY, false);
+            rs_power_line_off(m);
             break;
         case 2:
             m->radio_seen_on = true;
@@ -1597,7 +1607,7 @@ static void ic8100_periodic(struct modes_d *m)
                 m->err_led_pending = true;
                 m->hal.led_set(m->hal.ctx, 1, MODES_D_LED_ERROR);
             }
-            m->hal.pin_set(m->hal.ctx, MODES_D_PIN_POWER_KEY, false);
+            rs_power_line_off(m);
             break;
         default:
             break;

@@ -127,6 +127,7 @@ struct modes_d_config {
     uint8_t com1_mode;       /* running COM1 function (6, 7, 11 = CAT mirror targets) */
     uint8_t com2_mode;       /* running COM2 function (9 = logical parallel with COM0) */
     uint8_t ts590_pass;      /* OpenRRC option for program mode 20, enum modes_d_ts590_pass; mode 18 ignores it */
+    bool leave_radio_on;     /* OpenRRC option, radio unit: the end of a call does not switch the radio off (not mode 17) */
 };
 
 /* OpenRRC option byte of program mode 20 (MODES_D_CTRL); program mode 18 ignores it and keeps the v2.95 twin filter.

@@ -49,6 +49,9 @@ enum { WEB_ST_KEY_INPUT = 1, WEB_ST_PADDLE = 2, WEB_ST_WINKEYER = 4, WEB_SIDETON
 /* Everything a page prints. The status struct points into the string arrays that follow it
  * (web_snapshot_link_strings repairs the pointers after a copy). The system-info strings are not copied:
  * web_env.system_info hands out text that stays valid while a page is served (web_server.h). */
+/* OpenRRC option "leave radio on"; NONE: not offered (control unit, or a program mode without it). */
+enum web_leave_radio_on { WEB_LEAVE_RADIO_ON_NONE = 0, WEB_LEAVE_RADIO_ON_OFF, WEB_LEAVE_RADIO_ON_ON };
+
 struct web_snapshot {
     struct settings settings;
     bool is_panel;
@@ -58,6 +61,7 @@ struct web_snapshot {
     enum http_auth_level auth;       /* login level of the requester */
     bool device_role_writable;       /* primary admin and a platform that can save and restart */
     uint8_t ts590_pass;              /* TS-590 twin pass-through, running value; WEB_TS590_PASS_NONE: option not offered */
+    uint8_t leave_radio_on;          /* enum web_leave_radio_on */
     uint8_t audio_off;               /* OpenRRC option "audio stream off": 0 on, 1 off; WEB_AUDIO_OFF_NONE: option not offered */
     uint8_t rx_playout;              /* OpenRRC receive playout options, WEB_RX_* bits; WEB_RX_PLAYOUT_NONE: not offered */
     uint8_t sidetone_sources;        /* OpenRRC local sidetone sources, WEB_ST_* bits; WEB_SIDETONE_SOURCES_NONE: not offered */
