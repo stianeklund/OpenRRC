@@ -65,6 +65,9 @@ enum dyndns_error {
     DYNDNS_ERR_ABORTED = 0x16
 };
 
+/* The provider's answer to a refused update, by meaning. */
+enum dyndns_refusal { DYNDNS_REFUSED_OTHER = 0, DYNDNS_REFUSED_LOGIN, DYNDNS_REFUSED_HOST, DYNDNS_REFUSED_BLOCKED };
+
 struct dyndns_config {
     /* The unit's own registered DynDNS hostname. Resolved first (state LOOKUP_OWN) to learn what
      * IP it currently publishes, and reused verbatim as the `hostname=` query parameter of the update GET. */
@@ -99,6 +102,8 @@ struct dyndns {
     struct tcp_client tcp;
     struct dyndns_config cfg;
     bool loaded;           /* the loader accepted the settings */
+    uint8_t refusal;       /* enum dyndns_refusal: why the provider refused the last update */
+    uint8_t prev_error;    /* last_error of the check before the running one, for dyndns_status_text */
     uint32_t prescaler;    /* ticks until the next check */
     uint32_t reload;       /* what the prescaler is reloaded with */
     int32_t timer;         /* ticks left for the current wait; stops at -1 */
@@ -123,6 +128,10 @@ enum dyndns_error dyndns_last_error(const struct dyndns *d);
 /* Formats the `/latestDynDNSMsg` status text ("Own IP/DDNS IP/CHK IP" when `manual_host`,
  * then "Last reply:" and the verbatim last raw HTTP reply). Returns the formatted length. */
 size_t dyndns_describe_status(const struct dyndns *d, char *buf, size_t cap);
+
+/* The state in one plain sentence for the Dynamic DNS page: starts with "OK" or "Error" when a result is known. While a new
+ * check runs it still gives the result of the one before. Host names in it come from the settings: escape for HTML. */
+void dyndns_status_text(const struct dyndns *d, char *buf, size_t cap);
 
 /* One tick of the state machine, once per second. */
 void dyndns_tick(struct dyndns *d);

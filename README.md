@@ -132,14 +132,18 @@ To go back to the vendor firmware, install its `.img` file the same way, with XM
 - **Choose what triggers the local sidetone.** You can turn the sidetone on or off separately for the key input (straight
   key, external keyer, or USB DTR), the paddle, and WinKeyer. The settings are on the **Keyer** web page of the Control unit
   and in the console radio menu (`k`, `p`, `w`). To turn off all local sidetone, set **Sidetone Hz** to `0`.
-- **Easier Dynamic DNS setup.** You can now set custom update and IP-check servers from the web interface. Presets for
-  RemoteRig, No-IP, and Dynu fill in the server details, and you add your own login and hostname. Account names and
+- **Easier Dynamic DNS setup.** You can now set custom update and IP-check servers from the web interface. Choose
+  RemoteRig, No-IP, Dynu, or DuckDNS and the unit fills in the server details; you add your own login and hostname. For
+  DuckDNS, the password is your token. The page also shows whether the last update worked, and if not, why. If the
+  provider refuses an update, the unit waits for the check interval before it tries again. You can keep up to three DDNS setups on
+  the unit and switch between them, so you can try another provider without losing the settings that work. A settings
+  backup holds only the setup in use. Account names and
   passwords are never written to the log. Please note that updates are sent over HTTP without encryption, and that we have
-  not tested the presets with real accounts.
+  not tested these providers with real accounts.
 - **Device role page.** Switch a unit between Radio and Control from the web interface without losing your settings. The page
   is under **Maintenance** and requires the main administrator login and JavaScript. It replaces the old `/setrrcdevice`
   address. Role changes still [need broader testing](#development-status).
-- **Clear version information.** OpenRRC reports its own version, `3.0`, along with the build date and Git commit. The
+- **Clear version information.** OpenRRC reports its own version, `3.1`, along with the build date and Git commit. The
   settings format is still `2.95`, so you can move settings and backups between OpenRRC and stock firmware.
 
 #### Receive playout options

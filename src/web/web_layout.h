@@ -28,7 +28,7 @@ enum web_note {
     WEB_NOTE_PING,            /* ping watchdog startup delay */
     WEB_NOTE_BAUD,            /* typical radio baud rates, folded */
     WEB_NOTE_DDNS_SERVICE,    /* what the check interval and the server fields do */
-    WEB_NOTE_DDNS_ACCOUNT,    /* plain HTTP, link to the last DDNS reply */
+    WEB_NOTE_DDNS_ACCOUNT,    /* plain HTTP, the DuckDNS login; the script of the provider list */
     WEB_NOTE_OUTPUTS,         /* the ON/OFF buttons */
     WEB_NOTE_WIFI,            /* scan link, IP interface */
     WEB_NOTE_COUNT

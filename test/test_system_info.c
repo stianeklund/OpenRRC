@@ -41,12 +41,19 @@ static void test_uptime_format(void)
 {
     char out[SYSTEM_INFO_UPTIME_MAX];
     system_info_format_uptime(3 * 86400u + 5 * 3600u + 7 * 60u + 9u, out, sizeof out);
-    /* OpenRRC wording, not v2.95: the console report's "<days>d hh:mm:ss" */
-    CHECK_EQ_STR("3d 05:07:09", out);
+    CHECK_EQ_STR("3 days, 5 hours", out);   /* OpenRRC wording, not v2.95 */
     system_info_format_uptime(0, out, sizeof out);
-    CHECK_EQ_STR("0d 00:00:00", out);
+    CHECK_EQ_STR("less than a minute", out);
+    system_info_format_uptime(119, out, sizeof out);
+    CHECK_EQ_STR("1 minute", out);
+    system_info_format_uptime(3600 + 7 * 60, out, sizeof out);
+    CHECK_EQ_STR("1 hour, 7 minutes", out);
+    system_info_format_uptime(86399, out, sizeof out);
+    CHECK_EQ_STR("23 hours, 59 minutes", out);
+    system_info_format_uptime(86400, out, sizeof out);
+    CHECK_EQ_STR("1 day, 0 hours", out);
     system_info_format_uptime(0xffffffffu, out, sizeof out); /* 49710 days, 6:28:15 */
-    CHECK_EQ_STR("49710d 06:28:15", out);
+    CHECK_EQ_STR("49710 days, 6 hours", out);
 }
 
 static void test_bootloader_version(void)
@@ -92,10 +99,11 @@ static void test_console_report_layout(void)
         "firmware     OpenRRC 2.95\n"
         "built        May  4 2019 08:32:26, gcc 4.6.2\n"
         "bootloader   2.5\n"
-        "rom / ram    487376 / 44304 bytes\n"
-        "eth ram      3000 bytes\n"
-        "usb ram      16376 bytes\n"
-        "battery ram  4 bytes\n"
+        "flash        19.9 KB free of 495.8 KB\n"
+        "main ram     20.7 KB free of 64.0 KB (stacks included)\n"
+        "eth ram      984 bytes free of 3.8 KB\n"
+        "usb ram      8 bytes free of 16.0 KB\n"
+        "battery ram  1.9 KB free of 2.0 KB\n"
         "reset        source 1, watchdog mode 0\n"
         "uptime       3d 05:07:09\n";
     char got[512];
@@ -154,7 +162,7 @@ static void test_info_rows(void)
     static const char *const names[] = {
         /* OpenRRC wording, not v2.95 (which shows Company: Microbit first and short row names) */
         "Firmware", "Product", "PID", "Version", "Hardware revision", "Firmware version", "Bootloader", "Compiler",
-        "Build timestamp", "ROM / RAM", "Ethernet RAM", "USB RAM", "Battery RAM", "Reset source", "Last watchdog reset",
+        "Build timestamp", "Program flash", "Main RAM", "Ethernet RAM", "USB RAM", "Battery RAM", "Reset source", "Last watchdog reset",
         "Uptime", "", "Serial number", "MAC address", "IP address", "Netmask", "Gateway", "DNS", "Wi-Fi network",
         "HTTP port"};
     CHECK_EQ_INT(sizeof names / sizeof names[0], n);
@@ -164,13 +172,15 @@ static void test_info_rows(void)
     CHECK_EQ_STR("4", rows[3].value);
     CHECK_EQ_STR("2.95", rows[5].value);
     CHECK_EQ_STR("2.5", rows[6].value);
-    CHECK_EQ_STR("3000 of 3 kB", rows[10].value);   /* OpenRRC wording, not v2.95 */
-    CHECK_EQ_STR("16376 of 16 kB", rows[11].value);
-    CHECK_EQ_STR("1 [0]", rows[13].value); /* deviation: v2.95 ends this value in a newline, which lands inside the table cell */
-    CHECK_EQ_STR("00:1b:2c:3d:4e:5f", rows[18].value);
-    CHECK_EQ_STR("192.168.1.50", rows[19].value);
-    CHECK_EQ_STR("8.8.8.8", rows[22].value);
-    CHECK_EQ_STR("80", rows[24].value);
+    CHECK_EQ_STR("19.9 KB free of 495.8 KB", rows[9].value);   /* OpenRRC wording, not v2.95 */
+    CHECK_EQ_STR("20.7 KB free of 64.0 KB", rows[10].value);
+    CHECK_EQ_STR("984 bytes free of 3.8 KB", rows[11].value);
+    CHECK_EQ_STR("8 bytes free of 16.0 KB", rows[12].value);
+    CHECK_EQ_STR("1 [0]", rows[14].value); /* deviation: v2.95 ends this value in a newline, which lands inside the table cell */
+    CHECK_EQ_STR("00:1b:2c:3d:4e:5f", rows[19].value);
+    CHECK_EQ_STR("192.168.1.50", rows[20].value);
+    CHECK_EQ_STR("8.8.8.8", rows[23].value);
+    CHECK_EQ_STR("80", rows[25].value);
     CHECK_EQ_INT(3, (int)system_info_rows(&d, rows, 3)); /* never writes past `max` */
 }
 
@@ -186,14 +196,14 @@ static void test_openrrc_build_id(void)
     system_info_console_report(&d, got, sizeof got);
     CHECK_EQ_STR(stock, got);
     CHECK(strstr(got, "firmware     OpenRRC 2.95\n") != NULL);
-    CHECK_EQ_INT(25, (int)system_info_rows(&d, rows, SYSTEM_INFO_ROW_MAX));
+    CHECK_EQ_INT(26, (int)system_info_rows(&d, rows, SYSTEM_INFO_ROW_MAX));
 
     d.openrrc_build = "32bef95-dirty";
     CHECK_EQ_INT((int)strlen(stock) + 16, (int)system_info_console_report(&d, got, sizeof got));
     CHECK(strstr(got, "firmware     OpenRRC 2.95 (32bef95-dirty)\n") != NULL);
 
     const size_t n = system_info_rows(&d, rows, SYSTEM_INFO_ROW_MAX);
-    CHECK_EQ_INT(26, (int)n);
+    CHECK_EQ_INT(27, (int)n);
     CHECK_EQ_STR("Build timestamp", rows[8].name);
     CHECK_EQ_STR("OpenRRC build", rows[9].name);
     CHECK_EQ_STR("32bef95-dirty", rows[9].value);
@@ -209,7 +219,7 @@ static void test_openrrc_build_id(void)
     CHECK(!system_info_row(&d, SYSTEM_INFO_OPENRRC, &row));
     CHECK(!system_info_row(&d, SYSTEM_INFO_FIELD_COUNT, &row));
     CHECK_EQ_STR("192.168.1.50", row.value);
-    CHECK_EQ_STR("ROM / RAM", rows[10].name);
+    CHECK_EQ_STR("Program flash", rows[10].name);
     CHECK_EQ_STR("2.95", rows[5].value);
 }
 

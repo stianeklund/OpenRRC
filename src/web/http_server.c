@@ -54,7 +54,7 @@ void http_send_403(struct http_server *s, struct http_conn *c)
 }
 
 /* Change the asset URLs with the UI revision so cached assets cannot outlive their markup. */
-#define UI_ASSETS "<html>\r\n<head>\r\n<link rel=\"stylesheet\" type=\"text/css\" href=\"main.css?v=20\">\r\n" \
+#define UI_ASSETS "<html>\r\n<head>\r\n<link rel=\"stylesheet\" type=\"text/css\" href=\"main.css?v=22\">\r\n" \
                   "<script src=\"utils.js?v=16\"></script>\r\n"
 static const char HEAD_PLAIN[] =
     "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n" UI_ASSETS;

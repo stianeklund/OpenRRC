@@ -165,8 +165,8 @@ static void test_system_info_reports_unit_state(void)
     r->app.local_ip[3] = 7;
     r->link = true;
     env.system_info(env.ctx, &d);
-    CHECK_EQ_INT(3, d.sw_major);    /* OpenRRC firmware version 3.0 (util/firmware_version.h) */
-    CHECK_EQ_INT(0, d.sw_minor);
+    CHECK_EQ_INT(3, d.sw_major);    /* OpenRRC firmware version 3.1 (util/firmware_version.h) */
+    CHECK_EQ_INT(1, d.sw_minor);
     CHECK_EQ_INT(7, d.hw_revision);
     CHECK_EQ_INT(3725, d.uptime_seconds);
     CHECK(d.link_up);
@@ -373,6 +373,9 @@ static void test_dyndns_status_and_code_come_from_the_client(void)
     n = env.dyndns_message(env.ctx, text, sizeof text);
     CHECK(n > 0 && strncmp(text, "Own IP: 1.0.0.0\r\n", 17) == 0);
     CHECK(strstr(text, "Last reply:") != NULL);
+    r->dyndns.loaded = true;
+    env.dyndns_status(env.ctx, text, sizeof text);
+    CHECK(strncmp(text, "Error: no usable answer", 23) == 0);
     n = env.dyndns_message(env.ctx, text, 20);
     CHECK_EQ_INT(19, n);                                 /* truncated, never beyond the buffer */
     env.status(env.ctx, &st);
@@ -522,6 +525,38 @@ static void test_sidetone_sources_save_only_openrrc_options(void)
     free(r);
 }
 
+static void test_ddns_slots_reach_flash(void)
+{
+    struct rig *r = make_rig_with_store(false);
+    struct web_env env;
+    char hosts[DDNS_SLOTS_COUNT][SETTINGS_DDNS_NAME_MAX + 1];
+
+    r->app.flash.hal = (struct spi_flash_hal){0};
+    spi_flash_construct(&r->app.flash, &chip_hal);
+    port_web_env_fill(&env, &r->ctx);
+    settings_set_string(&r->app.settings, SETTING_HOST_NAME_OWN, "one.example.com");
+    CHECK_EQ_INT(-1, env.ddns_slots_get(env.ctx, hosts));
+    CHECK_EQ_STR("", hosts[0]);
+    CHECK_EQ_INT(DDNS_SLOTS_OK, env.ddns_slots_action(env.ctx, 'n', 0));
+    CHECK_EQ_STR("", settings_get_string(&r->app.settings, SETTING_HOST_NAME_OWN));
+    CHECK_EQ_INT(DDNS_SLOTS_OK, env.ddns_slots_action(env.ctx, 'u', 0));
+    CHECK_EQ_INT(0, env.ddns_slots_get(env.ctx, hosts));
+    CHECK_EQ_STR("one.example.com", hosts[0]);
+    settings_set_string(&r->app.settings, SETTING_HOST_NAME_OWN, "two.example.com");
+    spi_flash_set_read_only(&r->app.flash, true);        /* the live account cannot be kept: no switch */
+    CHECK_EQ_INT(DDNS_SLOTS_FLASH_ERROR, env.ddns_slots_action(env.ctx, 'u', 0));
+    CHECK_EQ_STR("two.example.com", settings_get_string(&r->app.settings, SETTING_HOST_NAME_OWN));
+    spi_flash_set_read_only(&r->app.flash, false);
+    CHECK_EQ_INT(DDNS_SLOTS_OK, env.ddns_slots_action(env.ctx, 'u', 0));
+    CHECK_EQ_STR("one.example.com", settings_get_string(&r->app.settings, SETTING_HOST_NAME_OWN));
+    CHECK_EQ_INT(DDNS_SLOTS_OK, env.ddns_slots_action(env.ctx, 'd', 0));
+    CHECK_EQ_INT(-1, env.ddns_slots_get(env.ctx, hosts));
+    CHECK_EQ_STR("", hosts[0]);
+    CHECK_EQ_STR("two.example.com", hosts[1]);
+    CHECK_EQ_INT(0, r->saves);                           /* the settings image is saved by Apply changes only */
+    free(r);
+}
+
 int main(void)
 {
     RUN(test_env_has_the_required_members);
@@ -535,6 +570,7 @@ int main(void)
     RUN(test_status_shows_ping_watchdog_and_dns_text);
     RUN(test_profiles_names_and_actions_go_through_the_store);
     RUN(test_web_text_and_assets_are_wired);
+    RUN(test_ddns_slots_reach_flash);
     RUN(test_sidetone_sources_save_only_openrrc_options);
     return test_report("port_web");
 }

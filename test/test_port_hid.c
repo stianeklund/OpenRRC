@@ -392,7 +392,7 @@ static void test_version_and_hardware_revision(void)
     host_command(2, 0, NULL, 0);
     CHECK(host_read(report));
     CHECK_EQ_INT(0x06, report[0]);
-    CHECK_EQ_STR("000.000.003.000|P=U", (const char *)report + 1);
+    CHECK_EQ_STR("000.000.003.001|P=U", (const char *)report + 1);
     CHECK(host_silent());
 
     boot_magic = FW_IMAGE_BOOT_MAGIC;
@@ -400,7 +400,7 @@ static void test_version_and_hardware_revision(void)
     app_mem.eth_running = true;
     host_command(2, 0, NULL, 0);
     CHECK(host_read(report));
-    CHECK_EQ_STR("001.007.003.000|P=N", (const char *)report + 1);
+    CHECK_EQ_STR("001.007.003.001|P=N", (const char *)report + 1);
 
     host_command(5, 0, NULL, 0);
     CHECK(host_read(report));
@@ -416,7 +416,7 @@ static void test_settings_read_streams_the_live_image(void)
     host_command(3, 0, NULL, 0);
     CHECK_EQ_INT(HID_CMD_SETTINGS_LEN, host_read_bulk(data, sizeof data, header));
     CHECK_EQ_INT(0x06, header[0]);
-    CHECK_EQ_INT(2, header[5]);   /* settings layout version 2.95 in bytes 3..6 (not the firmware version 3.0) */
+    CHECK_EQ_INT(2, header[5]);   /* settings layout version 2.95 in bytes 3..6 (not the firmware version 3.1) */
     CHECK_EQ_INT(95, header[6]);
     CHECK(memcmp(data, app_mem.settings.raw, HID_CMD_SETTINGS_LEN) == 0);
 }
@@ -715,7 +715,7 @@ static void test_recorded_setup_manager_session(void)
     fresh();
     host_command(2, 0, NULL, 0);
     CHECK(host_read(report));
-    CHECK_EQ_STR("000.000.003.000|P=U", (const char *)report + 1);
+    CHECK_EQ_STR("000.000.003.001|P=U", (const char *)report + 1);
     host_command(5, 0, NULL, 0);
     CHECK(host_read(report));
     CHECK_EQ_STR("005\t\t004", (const char *)report + 1);
@@ -731,7 +731,7 @@ static void test_recorded_setup_manager_session(void)
     CHECK_EQ_INT('4', data[settings_off_sip_user]);
     host_command(2, 0, NULL, 0);
     CHECK(host_read(report));
-    CHECK_EQ_STR("000.000.003.000|P=U", (const char *)report + 1);
+    CHECK_EQ_STR("000.000.003.001|P=U", (const char *)report + 1);
 }
 
 int main(void)

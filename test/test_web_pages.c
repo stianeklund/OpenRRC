@@ -197,7 +197,7 @@ static void test_static_assets(void)
     CHECK(strstr(css, "height:32px") != NULL && strstr(css, "--on-btn:#f7f8f8") != NULL && strstr(css, "--on-btn:#fff") == NULL);
     CHECK(strstr(css, ".warn") == NULL);   /* no warning-coloured buttons */
     CHECK(strstr(css, "input.ok") != NULL && strstr(css, ".bn{") != NULL && strstr(css, ".bad") != NULL);
-    CHECK(strstr(css, ".acc summary") != NULL && strstr(css, ".m{font:12px var(--mono)}") != NULL);
+    CHECK(strstr(css, ".overview section h2{") != NULL && strstr(css, ".m{font:12px var(--mono)}") != NULL);
     CHECK(strstr(css, "border-radius:7px") != NULL);
     CHECK(strstr(css, "@font-face") == NULL && strstr(css, "url(") == NULL);   /* nothing else to fetch */
     CHECK(strstr(css, "gradient") == NULL && strstr(css, "box-shadow:0") == NULL);   /* flat surfaces */
@@ -424,6 +424,7 @@ static void test_settings_page_rows_follow_table(void)
 static void test_ddns_page_has_server_rows(void)
 {
     struct web_snapshot *snap = make_snapshot(false);
+    settings_set_number(&snap->settings, SETTING_HOST_SELECT, 1);
     CHECK_EQ_INT(SETTINGS_OK, settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_SERVER, "update.example.net"));
     CHECK_EQ_INT(SETTINGS_OK, settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_CHECK, "ip.example.net"));
     CHECK(settings_set_string(&snap->settings, SETTING_HOST_NAME_OWN, "0123456789abcdefghijklmnopqrstuv"));
@@ -435,11 +436,24 @@ static void test_ddns_page_has_server_rows(void)
     CHECK(strstr(page, "<td>DDNS update server</td><td><input type=\"text\" name=\"ddnsServer\" id=\"ddnsServer\" size=\"34\" "
                        "maxlength=\"32\" value=\"update.example.net\">") != NULL);
     CHECK(strstr(page, "name=\"ddnsCheck\"") != NULL && strstr(page, "value=\"ip.example.net\"") != NULL);
-    CHECK(strstr(page, "id=\"ddnsPreset\"") != NULL);
+    CHECK(strstr(page, "<option value=\"1\" selected>Custom</option>") != NULL);   /* servers of no known provider */
     CHECK(strstr(page, "ddns.remoterig.com|chkip.remoterig.com") != NULL);
     CHECK(strstr(page, "dynupdate.no-ip.com|checkip.dyndns.org") != NULL);
     CHECK(strstr(page, "api.dynu.com|checkip.dynu.com") != NULL);
-    CHECK(strstr(page, "getElementById('hostSelect').value='1'") != NULL);
+    /* A known provider is shown by name; for the settings it is Custom (1) with these servers. */
+    settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_SERVER, "www.duckdns.org");
+    settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_CHECK, "checkip.dyndns.org");
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P4"));
+    CHECK(strstr(page, "data-p=\"www.duckdns.org|checkip.dyndns.org\" selected>DuckDNS</option>") != NULL);
+    CHECK(strstr(page, "selected>Custom") == NULL);
+    CHECK(strstr(page, "<td>Status</td>") == NULL);       /* no status text */
+    snap->ddns_slot_current = WEB_DDNS_SLOT_NONE;
+    snprintf(snap->message, sizeof snap->message, "Error: <x> refused the update.");
+    s = begin();
+    CHECK(web_page_settings(&s, snap, NULL, "P4"));
+    CHECK(strstr(page, "<td>Status</td><td class=\"bad\">Error: &#60;x&#62; refused the update.</td>") != NULL);
+    snap->ddns_slot_current = WEB_DDNS_SLOTS_NOT_OFFERED;
     s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P0"));
     CHECK(strstr(page, "ddnsServer") == NULL);            /* the Dynamic DNS page only */
@@ -627,16 +641,16 @@ static void test_help_is_on_the_pages(void)
 
     s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P4"));
-    CHECK(strstr(page, "'Custom'") != NULL && strstr(page, "A preset fills in both servers") != NULL);
+    CHECK(strstr(page, "The other choices fill in both servers") != NULL);
     CHECK(strstr(page, "takes its host name from the address the control unit calls") != NULL);
     CHECK(strstr(page, "cross the network unencrypted") != NULL);
-    CHECK(strstr(page, "<a href=\"latestDynDNSMsg\">Last DDNS reply</a>") != NULL);
     const char *interval = strstr(page, "name=\"checkInterval\"");
     const char *service = strstr(page, "name=\"hostSelect\"");
-    const char *preset = strstr(page, "id=\"ddnsPreset\"");
+    const char *server = strstr(page, "name=\"ddnsServer\"");
     const char *host = strstr(page, "name=\"hostNameOwn\"");
-    CHECK(interval != NULL && service != NULL && preset != NULL && host != NULL);
-    CHECK(interval < service && service < preset && preset < host);   /* the on/off switch first, the preset by its servers */
+    CHECK(interval != NULL && service != NULL && server != NULL && host != NULL);
+    /* The on/off switch first. The list comes before the servers: a save reads the fields in order, and the servers count only with Custom. */
+    CHECK(interval < service && service < server && server < host);
 
     s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P0"));
@@ -702,7 +716,7 @@ static void test_sections_share_the_form(void)
     }
     struct html_sink s = begin();
     CHECK(web_page_settings(&s, snap, NULL, "P3"));
-    CHECK(strstr(page, "<details") == NULL);
+    CHECK(strstr(page, "<details>") == NULL && strstr(page, "<details open") == NULL);   /* no folded section; help has a class */
     const char *head = strstr(page, "<h2>Codec levels</h2><table");
     const char *gain = strstr(page, "name=\"inppga\"");
     const char *end = strstr(page, "</form>\r\n");
@@ -815,14 +829,16 @@ static void test_info_page_rows(void)
     CHECK(strstr(page, "<td>OpenRRC build</td><td class=\"m\">a82b2a9</td>") != NULL);
     const char *hw = strstr(page, "<h2>Hardware &amp; firmware</h2>");
     const char *net = strstr(page, "<h2>Network</h2>");
-    const char *diag = strstr(page, "<h2 class=\"lbl\">System diagnostics</h2>");
+    const char *diag = strstr(page, "<h2 class=\"lbl\">Technical details</h2>");
     CHECK(hw && net && diag && hw < net && net < diag);
     CHECK(hw && strstr(hw, "<td>Firmware version</td><td class=\"m\">2.95</td>") < net);
     CHECK(hw && strstr(hw, "<td>Board version</td>") != NULL && strstr(hw, "<td>Board version</td>") < net);
     CHECK(net && strstr(net, "<td>IP address</td><td class=\"m\">192.0.0.42</td>") < diag);
-    CHECK(diag && strstr(diag, "<details open><summary>Build information</summary>"));
-    CHECK(diag && strstr(diag, "<details open><summary>Memory &amp; resources</summary>"));
-    CHECK(diag && strstr(diag, "<details open><summary>Runtime &amp; resets</summary>"));
+    CHECK(diag && strstr(diag, "<section><h2>Build information</h2>"));
+    CHECK(diag && strstr(diag, "<section><h2>Memory &amp; resources</h2>"));
+    CHECK(hw && strstr(hw, "<td>Running for</td><td>less than a minute</td>") < net);
+    CHECK(diag && strstr(diag, "<section><h2>Resets</h2>"));
+    CHECK(strstr(page, "<details") == NULL);            /* plain cards: nothing on this page folds */
     CHECK(strstr(page, "<td>Firmware</td>") == NULL);   /* the header says "Running OpenRRC" */
     CHECK(strstr(page, "<td>Version</td>") == NULL);
     CHECK(strstr(page, "Wi-Fi network") == NULL);        /* empty: omitted */
@@ -868,22 +884,22 @@ static void test_status_overview(void)
     CHECK(strstr(page, "Audio stream (RTP)") == NULL && strstr(page, "Command channel (UDP)") == NULL);
     CHECK(strstr(page, "value=\"Disconnect\" class=\"b2\"") != NULL);   /* neutral, not the primary orange */
     const char *diag = strstr(page, "<h2 class=\"lbl\">Diagnostics</h2><div class=\"acc pair\"><div class=\"col\">"
-                                    "<details open><summary>Signaling &amp; audio</summary>");
+                                    "<section><h2>Signaling &amp; audio</h2>");
     CHECK(diag != NULL);
     /* two stacked columns, so a short box leaves no gap: Signaling and Network left, ports and Physical I/O right */
-    CHECK(diag && strstr(diag, "</table></details>\n<details open><summary>Network</summary>") != NULL);
-    CHECK(diag && strstr(diag, "</table></details></div>\n<div class=\"col\"><details open><summary>Network ports</summary>") != NULL);
-    CHECK(diag && strstr(diag, "</table></details>\n<details open><summary>Physical I/O</summary>") != NULL);
-    CHECK(diag && strstr(diag, "</table></details></div></div>\n") != NULL);
+    CHECK(diag && strstr(diag, "</table></section>\n<section><h2>Network</h2>") != NULL);
+    CHECK(diag && strstr(diag, "</table></section></div>\n<div class=\"col\"><section><h2>Network ports</h2>") != NULL);
+    CHECK(diag && strstr(diag, "</table></section>\n<section><h2>Physical I/O</h2>") != NULL);
+    CHECK(diag && strstr(diag, "</table></section></div></div>\n") != NULL);
     CHECK(diag && strstr(diag, "<td>SIP session</td><td>Connected</td>"));
     CHECK(diag && strstr(diag, "Last link error") == NULL);   /* in Call history, not twice */
-    CHECK(diag && strstr(diag, "<details open><summary>Network ports</summary><table class=\"ports\">"));
+    CHECK(diag && strstr(diag, "<section><h2>Network ports</h2><table class=\"ports\">"));
     CHECK(diag && strstr(diag, "<th scope=\"col\">Local</th><th scope=\"col\">Peer</th><th scope=\"col\">External</th>"));
     CHECK(diag && strstr(diag, "<tr><td>SIP</td><td class=\"m\">13000</td>"
                                "<td class=\"m\">14000</td><td class=\"m\">15000</td></tr>"));
     CHECK(strstr(page, "External incoming ports") == NULL);
-    CHECK(diag && strstr(diag, "<details open><summary>Network</summary>"));
-    CHECK(diag && strstr(diag, "<details open><summary>Physical I/O</summary>"));
+    CHECK(diag && strstr(diag, "<section><h2>Network</h2>"));
+    CHECK(diag && strstr(diag, "<section><h2>Physical I/O</h2>"));
     CHECK(strstr(page, "SIP Out port") == NULL);   /* the ports table replaces the legacy port rows */
     snap->status.rtp_counter = 3;
     s = begin();
@@ -952,10 +968,10 @@ static bool size_option(void *ctx, enum settings_id id, size_t i, char *v, size_
  * pending changes and every OpenRRC option form shown: a change that makes a page larger must raise the limit on purpose. */
 static void test_settings_pages_stay_small(void)
 {
-    /* Bytes, the larger of the two roles rounded up to 256 (2026-12-21). Audio and Serial ports are the largest: 9 and 8 pieces. */
+    /* Bytes, the larger of the two roles rounded up to 256 (2026-12-22, Dynamic DNS with three saved setups, their status and the provider list). Audio and Serial ports are the largest: 9 and 8 pieces. */
     static const unsigned LIMIT[WEB_PAGE_COUNT] = {
         [WEB_PAGE_NETWORK] = 4864, [WEB_PAGE_RADIO] = 3072, [WEB_PAGE_SERIAL] = 8192, [WEB_PAGE_AUDIO] = 8704,
-        [WEB_PAGE_DDNS] = 3584, [WEB_PAGE_KEYER] = 4096, [WEB_PAGE_IO] = 2816, [WEB_PAGE_LOGINS] = 1792, [WEB_PAGE_WIFI] = 4096,
+        [WEB_PAGE_DDNS] = 5888, [WEB_PAGE_KEYER] = 4096, [WEB_PAGE_IO] = 2816, [WEB_PAGE_LOGINS] = 1792, [WEB_PAGE_WIFI] = 4096,
     };
     for (unsigned role = 0; role < 2; ++role) {
         struct web_snapshot *snap = make_snapshot(role != 0);
@@ -967,6 +983,10 @@ static void test_settings_pages_stay_small(void)
         snap->rx_playout = WEB_RX_SMOOTH;
         snap->sidetone_sources = WEB_ST_KEY_INPUT | WEB_ST_PADDLE | WEB_ST_WINKEYER;
         snap->auth = HTTP_AUTH_PRIMARY;
+        snap->ddns_slot_current = WEB_DDNS_SLOT_NONE;
+        settings_set_string(&snap->settings, SETTING_HOST_NAME_OWN, "slot0-with-a-long.duckdns.org");
+        for (unsigned i = 0; i < DDNS_SLOTS_COUNT; ++i)
+            snprintf(snap->ddns_slots[i], sizeof snap->ddns_slots[i], "slot%u-with-a-long.duckdns.org", i);
         for (unsigned p = 0; p < WEB_PAGE_COUNT; ++p) {
             char query[4];
             snprintf(query, sizeof query, "P%u", p);

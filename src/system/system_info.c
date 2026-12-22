@@ -13,9 +13,18 @@ unsigned system_info_version_number(uint8_t hw_revision)
 
 size_t system_info_format_uptime(uint32_t seconds, char *out, size_t cap)
 {
-    const int n = fmt_snprintf(out, cap, "%ud %02u:%02u:%02u", (unsigned)(seconds / 86400u),
-                           (unsigned)((seconds / 3600u) % 24u), (unsigned)((seconds / 60u) % 60u),
-                           (unsigned)(seconds % 60u));
+    const bool days = seconds >= 86400u;
+    const unsigned big = seconds / (days ? 86400u : 3600u);
+    const unsigned small = days ? seconds / 3600u % 24u : seconds / 60u % 60u;
+    const char *big_name = days ? "day" : "hour", *small_name = days ? "hour" : "minute";
+    int n = 0;
+
+    if (seconds < 60u)
+        n = fmt_snprintf(out, cap, "less than a minute");
+    else if (big == 0)
+        n = fmt_snprintf(out, cap, "%u %s%s", small, small_name, small == 1 ? "" : "s");
+    else
+        n = fmt_snprintf(out, cap, "%u %s%s, %u %s%s", big, big_name, big == 1 ? "" : "s", small, small_name, small == 1 ? "" : "s");
     return n > 0 ? (size_t)n : 0;
 }
 
@@ -50,32 +59,57 @@ static const char *product_name(const struct system_info_data *d)
     return d->mini_variant ? "1258 K3/0 Mini" : "1258";
 }
 
+/* "148 bytes", "66.2 KB" (KB = 1024 bytes, cut to one decimal: free memory is never shown too large). */
+static void format_bytes(uint32_t n, char *out, size_t cap)
+{
+    if (n < 1024u)
+        fmt_snprintf(out, cap, "%lu bytes", (unsigned long)n);
+    else
+        fmt_snprintf(out, cap, "%lu.%lu KB", (unsigned long)(n / 1024u), (unsigned long)(n % 1024u * 10u / 1024u));
+}
+
+/* "66.2 KB free of 495.8 KB" */
+static void format_free(uint32_t used, uint32_t size, char *out, size_t cap)
+{
+    char left[20], total[20];
+
+    format_bytes(used < size ? size - used : 0, left, sizeof left);
+    format_bytes(size, total, sizeof total);
+    fmt_snprintf(out, cap, "%s free of %s", left, total);
+}
+
 /* OpenRRC's own layout (console `v` and the boot banner), not that of v2.95: lowercase labels in one column, plain ASCII, under 64
  * columns, no vendor name and no closing rule. The rows of the web Info table and the settings export are system_info_rows. */
 size_t system_info_console_report(const struct system_info_data *d, char *out, size_t cap)
 {
     char bootloader[16];
     char build[SYSTEM_INFO_ROW_VALUE_MAX + 4] = "";
+    char rom[40], ram[40], eth[40], usb[40], battery[40];
     const uint32_t s = d->uptime_seconds;
 
     system_info_format_bootloader(d, bootloader, sizeof(bootloader));
     if (has_openrrc_build(d))
         fmt_snprintf(build, sizeof(build), " (%s)", d->openrrc_build);
+    format_free(d->rom_used, SYSTEM_INFO_FLASH_SIZE, rom, sizeof rom);
+    format_free(d->ram_used, SYSTEM_INFO_RAM_SIZE, ram, sizeof ram);
+    format_free(d->eth_ram_used, SYSTEM_INFO_ETH_RAM_SIZE, eth, sizeof eth);
+    format_free(d->usb_ram_used, SYSTEM_INFO_USB_RAM_SIZE, usb, sizeof usb);
+    format_free(d->battery_ram_used, SYSTEM_INFO_BATTERY_RAM_SIZE, battery, sizeof battery);
     const int n = fmt_snprintf(out, cap,
                            "product      RRC-%s%s, hw revision %d\n"
                            "firmware     OpenRRC %u.%u%s\n"
                            "built        %s, gcc %s\n"
                            "bootloader   %s\n"
-                           "rom / ram    %lu / %lu bytes\n"
-                           "eth ram      %lu bytes\n"
-                           "usb ram      %lu bytes\n"
-                           "battery ram  %lu bytes\n"
+                           "flash        %s\n"
+                           "main ram     %s (stacks included)\n"
+                           "eth ram      %s\n"
+                           "usb ram      %s\n"
+                           "battery ram  %s\n"
                            "reset        source %x, watchdog mode %x\n"
                            "uptime       %ud %02u:%02u:%02u\n",
                            product_name(d), d->hw_revision >= 4 ? " MkII" : "", (int)d->hw_revision,
                            (unsigned)d->sw_major, (unsigned)d->sw_minor, build, d->build_stamp, d->compiler, bootloader,
-                           (unsigned long)d->rom_used, (unsigned long)d->ram_used, (unsigned long)d->eth_ram_used,
-                           (unsigned long)d->usb_ram_used, (unsigned long)d->battery_ram_used, (unsigned)d->reset_source,
+                           rom, ram, eth, usb, battery, (unsigned)d->reset_source,
                            (unsigned)d->wdt_mode, (unsigned)(s / 86400u), (unsigned)((s / 3600u) % 24u),
                            (unsigned)((s / 60u) % 60u), (unsigned)(s % 60u));
     return n > 0 && (size_t)n < cap ? (size_t)n : 0;
@@ -104,7 +138,7 @@ size_t system_info_memory_map(const struct system_memory_map *m, char *out, size
 
 static const char *const ROW_NAMES[SYSTEM_INFO_FIELD_COUNT] = {
     "Firmware", "Product", "PID", "Version", "Hardware revision", "Firmware version", "Bootloader", "Compiler",
-    "Build timestamp", "OpenRRC build", "ROM / RAM", "Ethernet RAM", "USB RAM", "Battery RAM", "Reset source",
+    "Build timestamp", "OpenRRC build", "Program flash", "Main RAM", "Ethernet RAM", "USB RAM", "Battery RAM", "Reset source",
     "Last watchdog reset", "Uptime", "", "Serial number", "MAC address", "IP address", "Netmask", "Gateway", "DNS",
     "Wi-Fi network", "HTTP port",
 };
@@ -138,10 +172,11 @@ bool system_info_row(const struct system_info_data *d, enum system_info_field fi
     case SYSTEM_INFO_COMPILER: copy_value(v, d->compiler); break;
     case SYSTEM_INFO_BUILD: copy_value(v, d->build_stamp); break;
     case SYSTEM_INFO_OPENRRC: copy_value(v, d->openrrc_build); break;
-    case SYSTEM_INFO_ROM_RAM: fmt_snprintf(v, cap, "%lu/%lu", (unsigned long)d->rom_used, (unsigned long)d->ram_used); break;
-    case SYSTEM_INFO_ETH_RAM: fmt_snprintf(v, cap, "%lu of 3 kB", (unsigned long)d->eth_ram_used); break;
-    case SYSTEM_INFO_USB_RAM: fmt_snprintf(v, cap, "%lu of 16 kB", (unsigned long)d->usb_ram_used); break;
-    case SYSTEM_INFO_BATTERY_RAM: fmt_snprintf(v, cap, "%lu", (unsigned long)d->battery_ram_used); break;
+    case SYSTEM_INFO_FLASH: format_free(d->rom_used, SYSTEM_INFO_FLASH_SIZE, v, cap); break;
+    case SYSTEM_INFO_RAM: format_free(d->ram_used, SYSTEM_INFO_RAM_SIZE, v, cap); break;
+    case SYSTEM_INFO_ETH_RAM: format_free(d->eth_ram_used, SYSTEM_INFO_ETH_RAM_SIZE, v, cap); break;
+    case SYSTEM_INFO_USB_RAM: format_free(d->usb_ram_used, SYSTEM_INFO_USB_RAM_SIZE, v, cap); break;
+    case SYSTEM_INFO_BATTERY_RAM: format_free(d->battery_ram_used, SYSTEM_INFO_BATTERY_RAM_SIZE, v, cap); break;
     case SYSTEM_INFO_RESET_SOURCE: fmt_snprintf(v, cap, "%x [%x]", (unsigned)d->reset_source, (unsigned)d->wdt_mode); break;
     case SYSTEM_INFO_LAST_WD_RESET: fmt_snprintf(v, cap, "%lu", (unsigned long)d->last_wd_reset_code); break;
     case SYSTEM_INFO_UPTIME: system_info_format_uptime(d->uptime_seconds, v, cap); break;

@@ -8,6 +8,7 @@ h2,summary{font-size:15px;font-weight:600;margin:0 0 10px}
 summary{cursor:pointer}
 .desc{color:var(--sub);margin:0 0 24px}
 .sub{color:var(--sub);font-size:13px}
+details.sub{margin:-8px 0 18px}.sub summary{font-size:13px;font-weight:500}
 a{color:var(--link)}
 hr{border:0;border-top:1px solid var(--bd);margin:12px 0}
 p{max-width:72ch}
@@ -38,8 +39,8 @@ input.bad{color:var(--ink);border-color:var(--bd)}input.ok{color:var(--ok)}
 .sum{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
 .stack{grid-template-columns:1fr;max-width:760px}
 .acc{align-items:start}.acc .col{display:grid;gap:14px;align-content:start;min-width:0}.pair{grid-template-columns:repeat(auto-fit,minmax(min(100%,max(340px,40%)),1fr))}.triple{grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr))}
-.overview section,.acc details{min-width:0;background:var(--card);border:1px solid var(--bd);border-radius:7px}
-.overview section h2,.acc summary{margin:0;padding:13px 17px;border-bottom:1px solid var(--bd);font-size:14px;font-weight:650}
+.overview section{min-width:0;background:var(--card);border:1px solid var(--bd);border-radius:7px}
+.overview section h2{margin:0;padding:13px 17px;border-bottom:1px solid var(--bd);font-size:14px;font-weight:650}
 .k,.lbl,.acc h3{font:650 11px system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
 .lbl{font-size:12px;margin:0 0 9px}
 .sum section{padding:17px 19px 16px}
@@ -50,13 +51,8 @@ input.bad{color:var(--ink);border-color:var(--bd)}input.ok{color:var(--ok)}
 .overview td{height:38px;padding:0;border-top:1px solid var(--rule)}
 .overview td+td{text-align:right;padding-left:12px}
 .overview section>p,.overview section>form{margin:13px 17px}
-.acc summary{display:flex;justify-content:space-between;align-items:center;cursor:pointer;list-style:none}
-.acc summary:hover{background:var(--hover)}
-.acc summary::-webkit-details-marker{display:none}
-.acc summary::after{content:"";width:7px;height:7px;border:solid var(--mut);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
-.acc details[open] summary::after{transform:rotate(45deg)}
-.acc details:not([open]) summary{border-bottom:0}
 .triple td{height:36px;font-size:12px}
+.mem td:first-child{width:33%}
 .acc h3{margin:0;padding:13px 17px 2px;border-top:1px solid var(--bd)}
 .overview .ports th{padding:5px 0 7px;border:0;background:none;color:var(--mut);font:600 11px system-ui,sans-serif;text-align:right;text-transform:none;letter-spacing:0}
 .overview .ports th:first-child{text-align:left}

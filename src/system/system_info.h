@@ -18,6 +18,12 @@ enum {
     SYSTEM_INFO_ROW_VALUE_MAX = 64,
     SYSTEM_INFO_ROW_MAX = 32,
     SYSTEM_INFO_BOOT_MAGIC_OK = 1,
+    /* Memory the image can use, in bytes. */
+    SYSTEM_INFO_FLASH_SIZE = 0x7bf84,   /* largest image the linker script accepts */
+    SYSTEM_INFO_RAM_SIZE = 64 * 1024,
+    SYSTEM_INFO_ETH_RAM_SIZE = 0xf90,   /* what the Ethernet buffers and descriptors leave */
+    SYSTEM_INFO_USB_RAM_SIZE = 16 * 1024,
+    SYSTEM_INFO_BATTERY_RAM_SIZE = 2 * 1024,
     SYSTEM_WDT_TICKS_PER_MS = 1000   /* WDTC = delay * 1000: the 1 MHz watchdog clock (assumed) */
 };
 
@@ -29,14 +35,15 @@ struct system_info_row {
 /* The Info page rows, in page order. SYSTEM_INFO_BLANK is the spacer row (empty name and value). */
 enum system_info_field {
     SYSTEM_INFO_FIRMWARE, SYSTEM_INFO_PRODUCT, SYSTEM_INFO_PID, SYSTEM_INFO_VERSION, SYSTEM_INFO_HW, SYSTEM_INFO_SOFTWARE,
-    SYSTEM_INFO_BOOTLOADER, SYSTEM_INFO_COMPILER, SYSTEM_INFO_BUILD, SYSTEM_INFO_OPENRRC, SYSTEM_INFO_ROM_RAM,
+    SYSTEM_INFO_BOOTLOADER, SYSTEM_INFO_COMPILER, SYSTEM_INFO_BUILD, SYSTEM_INFO_OPENRRC, SYSTEM_INFO_FLASH, SYSTEM_INFO_RAM,
     SYSTEM_INFO_ETH_RAM, SYSTEM_INFO_USB_RAM, SYSTEM_INFO_BATTERY_RAM, SYSTEM_INFO_RESET_SOURCE, SYSTEM_INFO_LAST_WD_RESET,
     SYSTEM_INFO_UPTIME, SYSTEM_INFO_BLANK, SYSTEM_INFO_SERIAL, SYSTEM_INFO_MAC, SYSTEM_INFO_IP, SYSTEM_INFO_NETMASK,
     SYSTEM_INFO_GATEWAY, SYSTEM_INFO_DNS, SYSTEM_INFO_WIFI, SYSTEM_INFO_WEB_PORT,
     SYSTEM_INFO_FIELD_COUNT
 };
 
-/* "<days>d hh:mm:ss", as the console report shows it. Returns the length. */
+/* For the web pages, the two largest units: "3 days, 5 hours", "1 hour, 7 minutes" (the console report has "3d 05:07:09").
+ * Returns the length. */
 size_t system_info_format_uptime(uint32_t seconds, char *out, size_t cap);
 
 /* Bootloader version: returns the number of parts known (1 when the bootloader has no

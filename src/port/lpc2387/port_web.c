@@ -12,8 +12,11 @@
 #include "web/web_text.h"
 #include "port/lpc2387/port_staging.h"
 #include "port/lpc2387/port_system.h"
+#include "settings/ddns_slots.h"
+#include "settings/settings_spi_flash.h"
 #include "system/firmware_image.h"
 #include "util/firmware_version.h"
+#include "util/fmt.h"
 
 /* Linker symbols of rrc_lpc2387.ld. */
 extern char __rom_end[];
@@ -268,6 +271,11 @@ static size_t dyndns_message(void *ctx, char *out, size_t cap)
     return n < cap ? n : cap - 1;
 }
 
+static void dyndns_status(void *ctx, char *out, size_t cap)
+{
+    dyndns_status_text(self(ctx)->dyndns, out, cap);
+}
+
 /* ---- profiles and identity: the settings store ---- */
 
 static void profiles(void *ctx, struct web_profile_entry out[WEB_PROFILE_COUNT], uint8_t *selected, bool *any_exists)
@@ -391,6 +399,31 @@ static bool sidetone_sources_set(void *ctx, uint8_t bits)
     return !app->flash.read_only && app_options_save(app);
 }
 
+/* Saved DDNS accounts (Dynamic DNS page). */
+static int ddns_slots_get(void *ctx, char hosts[DDNS_SLOTS_COUNT][SETTINGS_DDNS_NAME_MAX + 1])
+{
+    struct app *app = self(ctx)->app;
+    struct settings_flash_hal flash;
+    struct ddns_slots d;
+
+    settings_spi_flash_hal(&flash, &app->flash);
+    (void)ddns_slots_load(&d, &flash);
+    for (unsigned i = 0; i < DDNS_SLOTS_COUNT; ++i)
+        (void)fmt_snprintf(hosts[i], sizeof hosts[i], "%s", ddns_slots_host(&d, i));
+    return ddns_slots_current(&d, &app->settings);
+}
+
+static enum ddns_slots_status ddns_slots_action(void *ctx, char action, unsigned slot)
+{
+    struct app *app = self(ctx)->app;
+    struct settings_flash_hal flash;
+
+    settings_spi_flash_hal(&flash, &app->flash);
+    return action == 'u'   ? ddns_slots_use(&flash, &app->settings, slot)
+           : action == 'n' ? ddns_slots_add(&flash, &app->settings)
+                           : ddns_slots_remove(&flash, &app->settings);
+}
+
 static void import_common_checkpoint(void *ctx, const struct settings *s)
 {
     (void)settings_platform_store_save_common(ctx, s);
@@ -433,8 +466,10 @@ void port_web_env_fill(struct web_env *env, struct port_web_ctx *ctx)
     env->save_settings = save_settings;
     env->restart = restart;
     env->toggle_sip = toggle_sip;
-    if (ctx->dyndns != NULL)
+    if (ctx->dyndns != NULL) {
         env->dyndns_message = dyndns_message;
+        env->dyndns_status = dyndns_status;
+    }
     if (ctx->store != NULL) {
         env->migrate.common_checkpoint = import_common_checkpoint;
         env->migrate.checkpoint_ctx = ctx->store;
@@ -455,4 +490,6 @@ void port_web_env_fill(struct web_env *env, struct port_web_ctx *ctx)
     env->rx_playout_set = rx_playout_set;
     env->sidetone_sources_get = sidetone_sources_get;
     env->sidetone_sources_set = sidetone_sources_set;
+    env->ddns_slots_get = ddns_slots_get;
+    env->ddns_slots_action = ddns_slots_action;
 }

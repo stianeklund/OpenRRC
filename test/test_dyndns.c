@@ -4,7 +4,7 @@
 #include "test.h"
 
 /* The expected requests spell out the firmware version. */
-_Static_assert(FIRMWARE_VERSION_MAJOR == 3 && FIRMWARE_VERSION_MINOR == 0, "update the User-Agent in these tests");
+_Static_assert(FIRMWARE_VERSION_MAJOR == 3 && FIRMWARE_VERSION_MINOR == 1, "update the User-Agent in these tests");
 
 static void test_check_request_byte_exact(void)
 {
@@ -13,7 +13,7 @@ static void test_check_request_byte_exact(void)
     CHECK(dyndns_build_check_request("checkip.example.com", buf, sizeof(buf), &len));
     /* every LF of the request goes out as CR LF */
     CHECK_EQ_STR("GET / HTTP/1.0\r\nHost: checkip.example.com\r\n"
-                  "User-Agent: OpenRRC - RRC-1258 - 3.0\r\n\r\n", buf);
+                  "User-Agent: OpenRRC - RRC-1258 - 3.1\r\n\r\n", buf);
     CHECK_EQ_INT((long)strlen(buf), (long)len);
 }
 
@@ -26,7 +26,7 @@ static void test_update_request_byte_exact(void)
     CHECK_EQ_STR("GET /nic/update?hostname=myunit.example.com HTTP/1.0\r\n"
                   "Host: members.example.com\r\n"
                   "Authorization: Basic dXNlcjpwYXNz \r\n"
-                  "User-Agent: OpenRRC - RRC-1258 - 3.0\r\n\r\n", buf);
+                  "User-Agent: OpenRRC - RRC-1258 - 3.1\r\n\r\n", buf);
     CHECK_EQ_INT((long)strlen(buf), (long)len);
 }
 
@@ -224,7 +224,7 @@ static void test_an_unchanged_address_ends_in_close(void)
     reach_state(&d, DYNDNS_CHECK_CONNECTING);
     tcp_client_on_connected(&d.tcp, 0);
     ticks(&d, 1);
-    CHECK_EQ_STR("GET / HTTP/1.0\r\nHost: checkip.example.com\r\nUser-Agent: OpenRRC - RRC-1258 - 3.0\r\n\r\n", nf.written);
+    CHECK_EQ_STR("GET / HTTP/1.0\r\nHost: checkip.example.com\r\nUser-Agent: OpenRRC - RRC-1258 - 3.1\r\n\r\n", nf.written);
     tcp_client_on_sent(&d.tcp, d.request_len);
     ticks(&d, 1);
     CHECK_EQ_INT((int)DYNDNS_CHECK_WAIT_ANSWER, (int)d.state);
@@ -262,6 +262,25 @@ static void test_a_changed_address_updates_the_provider(void)
     ticks(&d, 1);
     CHECK_EQ_INT((int)DYNDNS_UPDATE_CLOSE, (int)d.state);
     CHECK_EQ_INT((int)DYNDNS_ERR_NO_UPDATE_NEEDED, (int)d.last_error);
+}
+
+/* The token is stored without its hyphens; DuckDNS gets them back, other providers get the password as it is. */
+static void test_a_duckdns_token_gets_its_hyphens_back(void)
+{
+    struct net_fake nf;
+    struct dyndns d;
+
+    fake_init(&nf, &d);
+    strcpy(nf.cfg.dyndns_update_host, "www.duckdns.org");
+    strcpy(nf.cfg.username, "nouser");
+    strcpy(nf.cfg.password, "0123456789abcdef0123456789abcdef");
+    ticks(&d, 91);
+    CHECK_EQ_STR("bm91c2VyOjAxMjM0NTY3LTg5YWItY2RlZi0wMTIzLTQ1Njc4OWFiY2RlZg==", d.credentials_b64);
+    fake_init(&nf, &d);
+    strcpy(nf.cfg.username, "nouser");
+    strcpy(nf.cfg.password, "0123456789abcdef0123456789abcdef");
+    ticks(&d, 91);
+    CHECK_EQ_STR("bm91c2VyOjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm", d.credentials_b64);
 }
 
 /* The provider's headers and its verdict in separate segments: the verdict counts. */
@@ -407,6 +426,61 @@ static void test_update_results_are_reported(void)
     CHECK_EQ_INT((int)DYNDNS_ERR_PROVIDER_PARSE_FAILED, (int)d.last_error);
 }
 
+static const char *status_of(const struct dyndns *d)
+{
+    static char text[200];
+
+    dyndns_status_text(d, text, sizeof text);
+    return text;
+}
+
+static void test_status_text(void)
+{
+    static const struct { const char *reply; const char *text; } REFUSED[] = {
+        {"HTTP/1.0 200 OK\r\n\r\nbadauth\r\n", "Error: members.example.com refused the user name or password. Next try in 11 min."},
+        {"HTTP/1.0 200 OK\r\n\r\nbad", "Error: members.example.com refused the user name or password. Next try in 11 min."},
+        {"HTTP/1.1 401 Unauthorized\r\n\r\nx", "Error: members.example.com refused the user name or password. Next try in 11 min."},
+        {"HTTP/1.0 200 OK\r\n\r\nnohost", "Error: members.example.com refused the host name. Next try in 11 min."},
+        {"HTTP/1.0 200 OK\r\n\r\nabuse", "Error: members.example.com refused the update: the host name is blocked for abuse. Next try in 11 min."},
+        {"HTTP/1.0 200 OK\r\n\r\nbadagent", "Error: members.example.com refused the update. Next try in 11 min."},
+    };
+    struct net_fake nf;
+    struct dyndns d;
+
+    fake_init(&nf, &d);
+    CHECK_EQ_STR("Not checked yet. The first check comes in 90 seconds.", status_of(&d));
+    reach_state(&d, DYNDNS_CHECK_CONNECTING);
+    CHECK_EQ_STR("Checking now", status_of(&d));
+    fake_init(&nf, &d);
+    nf.cfg.check_interval_minutes = 0;
+    ticks(&d, 100);
+    CHECK_EQ_STR("Off", status_of(&d));
+    fake_init(&nf, &d);
+    nf.cfg.hostname[0] = '\0';
+    ticks(&d, 100);
+    CHECK(strncmp(status_of(&d), "Error: not started", 18) == 0);
+    fake_init(&nf, &d);
+    nf.resolved = false;
+    reach_state(&d, DYNDNS_LOOKUP_OWN);
+    reach_state(&d, DYNDNS_IDLE);
+    CHECK_EQ_STR("Error: no DNS entry found for myunit.example.com.", status_of(&d));
+
+    run_update(&nf, &d, 0, "HTTP/1.0 200 OK\r\n\r\ngood 203.0.113.9");
+    CHECK(strncmp(status_of(&d), "OK: myunit.example.com is at 203.0.113.9. Next check in ", 56) == 0);
+    for (size_t i = 0; i < sizeof REFUSED / sizeof REFUSED[0]; ++i) {
+        run_update(&nf, &d, 0, REFUSED[i].reply);
+        CHECK_EQ_STR(REFUSED[i].text, status_of(&d));
+    }
+    run_update(&nf, &d, 0, "HTTP/1.0 200 OK\r\n\r\nbadauth");
+    CHECK_EQ_INT(DYNDNS_MIN_CHECK_TICKS, (int)d.prescaler);   /* a refused update waits for the interval */
+    reach_state(&d, DYNDNS_IDLE);
+    ticks(&d, DYNDNS_MIN_CHECK_TICKS);
+    CHECK_EQ_INT((int)DYNDNS_IDLE, (int)d.state);
+    ticks(&d, 1);
+    CHECK_EQ_INT((int)DYNDNS_LOOKUP_OWN, (int)d.state);       /* the new check keeps the result in view */
+    CHECK_EQ_STR(REFUSED[0].text, status_of(&d));
+}
+
 static void test_an_unchanged_address_is_reported(void)
 {
     struct net_fake nf;
@@ -440,6 +514,7 @@ int main(void)
     RUN(test_a_control_panel_never_runs_it);
     RUN(test_an_unchanged_address_ends_in_close);
     RUN(test_a_changed_address_updates_the_provider);
+    RUN(test_a_duckdns_token_gets_its_hyphens_back);
     RUN(test_a_split_provider_answer_is_joined);
     RUN(test_an_interval_above_18_hours_is_kept);
     RUN(test_an_unanswered_lookup_times_out_into_idle);
@@ -448,5 +523,6 @@ int main(void)
     RUN(test_no_debug_level_prints_the_credentials);
     RUN(test_update_results_are_reported);
     RUN(test_an_unchanged_address_is_reported);
+    RUN(test_status_text);
     return test_report("dyndns");
 }

@@ -295,6 +295,7 @@ static const struct info_field INFO_FIELDS[] = {
     {SYSTEM_INFO_BOOTLOADER, INFO_HW, true, "Bootloader"},
     {SYSTEM_INFO_SOFTWARE, INFO_HW, true, "Firmware version"},
     {SYSTEM_INFO_OPENRRC, INFO_HW, true, "OpenRRC build"},
+    {SYSTEM_INFO_UPTIME, INFO_HW, false, "Running for"},
     {SYSTEM_INFO_IP, INFO_NET, true, "IP address"},
     {SYSTEM_INFO_NETMASK, INFO_NET, true, "Netmask"},
     {SYSTEM_INFO_GATEWAY, INFO_NET, true, "Gateway"},
@@ -305,13 +306,13 @@ static const struct info_field INFO_FIELDS[] = {
     {SYSTEM_INFO_PID, INFO_BUILD, true, "PID"},
     {SYSTEM_INFO_BUILD, INFO_BUILD, true, "Build timestamp"},
     {SYSTEM_INFO_COMPILER, INFO_BUILD, true, "Compiler"},
-    {SYSTEM_INFO_ROM_RAM, INFO_MEM, true, "ROM / RAM"},
-    {SYSTEM_INFO_ETH_RAM, INFO_MEM, true, "Ethernet RAM"},
-    {SYSTEM_INFO_USB_RAM, INFO_MEM, true, "USB RAM"},
-    {SYSTEM_INFO_BATTERY_RAM, INFO_MEM, true, "Battery RAM"},
+    {SYSTEM_INFO_FLASH, INFO_MEM, false, "Program flash"},
+    {SYSTEM_INFO_RAM, INFO_MEM, false, "Main RAM"},   /* the free part also holds the stacks */
+    {SYSTEM_INFO_ETH_RAM, INFO_MEM, false, "Ethernet RAM"},
+    {SYSTEM_INFO_USB_RAM, INFO_MEM, false, "USB RAM"},
+    {SYSTEM_INFO_BATTERY_RAM, INFO_MEM, false, "Battery RAM"},
     {SYSTEM_INFO_RESET_SOURCE, INFO_RUN, true, "Reset source"},
     {SYSTEM_INFO_LAST_WD_RESET, INFO_RUN, true, "Last watchdog reset"},
-    {SYSTEM_INFO_UPTIME, INFO_RUN, false, "Uptime"},
 };
 
 static void info_group_rows(struct html_sink *out, const struct system_info_data *d, enum info_group group)
@@ -333,11 +334,12 @@ static void info_group_rows(struct html_sink *out, const struct system_info_data
     }
 }
 
-static void info_accordion(struct html_sink *out, const struct system_info_data *d, const char *caption, enum info_group group)
+static void info_card(struct html_sink *out, const struct system_info_data *d, const char *caption, enum info_group group)
 {
-    html_sink_printf(out, "<details open><summary>%s</summary><table>\n", caption);
+    /* class "mem": a narrow label column, so that "1023 bytes free of 495.8 KB" stays on one line */
+    html_sink_printf(out, "<section><h2>%s</h2><table%s>\n", caption, group == INFO_MEM ? " class=\"mem\"" : "");
     info_group_rows(out, d, group);
-    html_sink_put(out, "</table></details>\n");
+    html_sink_put(out, "</table></section>\n");
 }
 
 void web_page_info(struct html_sink *out, const struct web_snapshot *snap)
@@ -365,10 +367,10 @@ void web_page_info(struct html_sink *out, const struct web_snapshot *snap)
     info_group_rows(out, d, INFO_HW);
     html_sink_put(out, "</table></section><section><h2>Network</h2><table>\n");
     info_group_rows(out, d, INFO_NET);
-    html_sink_put(out, "</table></section></div>\n<h2 class=\"lbl\">System diagnostics</h2><div class=\"acc triple\">");
-    info_accordion(out, d, "Build information", INFO_BUILD);
-    info_accordion(out, d, "Memory &amp; resources", INFO_MEM);
-    info_accordion(out, d, "Runtime &amp; resets", INFO_RUN);
+    html_sink_put(out, "</table></section></div>\n<h2 class=\"lbl\">Technical details</h2><div class=\"acc triple\">");
+    info_card(out, d, "Build information", INFO_BUILD);
+    info_card(out, d, "Memory &amp; resources", INFO_MEM);
+    info_card(out, d, "Resets", INFO_RUN);
     html_sink_put(out, "</div></main>\n");
     frame_close(out, &f);
 }
@@ -735,6 +737,48 @@ static void put_dhcp_hidden(struct html_sink *out, const char *id, const uint8_t
     html_sink_printf(out, "<input id=\"%s\" type=\"hidden\" value=\"%u.%u.%u.%u\">\n", id, ip[0], ip[1], ip[2], ip[3]);
 }
 
+/* OpenRRC addition: the DDNS service list also names providers. The settings format knows only 0 (members.dyndns.org) and 1
+ * (Custom): a named provider is Custom with its two servers in data-p. The script fills in and hides the server rows; without a
+ * script they stay in view and are typed in. */
+static void put_ddns_provider(struct html_sink *out, const struct web_snapshot *snap)
+{
+    static const struct { const char *name, *server, *check; } P[] = {
+        {"RemoteRig", "ddns.remoterig.com", "chkip.remoterig.com"},
+        {"No-IP", "dynupdate.no-ip.com", "checkip.dyndns.org"},
+        {"Dynu", "api.dynu.com", "checkip.dynu.com"},
+        {"DuckDNS", "www.duckdns.org", "checkip.dyndns.org"},
+    };
+    const bool named = settings_get_number(&snap->settings, SETTING_HOST_SELECT) != 0;
+    bool found = false;
+    char server[SETTINGS_DDNS_NAME_MAX + 1], check[SETTINGS_DDNS_NAME_MAX + 1];
+
+    settings_get_ddns_name(&snap->settings, SETTINGS_DDNS_SERVER, server);
+    settings_get_ddns_name(&snap->settings, SETTINGS_DDNS_CHECK, check);
+    html_sink_put(out, "<select name=\"hostSelect\" id=\"hostSelect\" autocomplete=\"off\"><option value=\"0\">members.dyndns.org</option>");
+    for (size_t i = 0; i < sizeof P / sizeof P[0]; ++i) {
+        const bool sel = named && strcmp(server, P[i].server) == 0 && strcmp(check, P[i].check) == 0;
+        found = found || sel;
+        html_sink_printf(out, "<option value=\"1\" data-p=\"%s|%s\"%s>%s</option>", P[i].server, P[i].check, sel ? " selected" : "",
+                         P[i].name);
+    }
+    html_sink_printf(out, "<option value=\"1\"%s>Custom</option></select>", named && !found ? " selected" : "");
+}
+
+/* Runs after the last DDNS field. DuckDNS takes any user name; "nouser" is what its own instructions use. */
+static void put_ddns_provider_script(struct html_sink *out)
+{
+    html_sink_put(out, "<script>{\n"
+                       "const $ = (i) => document.getElementById(i), l = $('hostSelect'), f = [$('ddnsServer'), $('ddnsCheck')], u = $('username');\n"
+                       "const show = () => { for (const e of f) e.closest('tr').hidden = l.selectedIndex < l.length - 1; };\n"
+                       "l.onchange = () => {\n"
+                       "  const p = l.selectedOptions[0].dataset.p, duck = /duckdns/.test(p);\n"
+                       "  if (p) p.split('|').forEach((v, i) => { f[i].value = v; });\n"
+                       "  if (duck) u.value = 'nouser'; else if (u.value === 'nouser') u.value = '';\n"
+                       "  show();\n"
+                       "};\n"
+                       "show();\n}</script>\n");
+}
+
 static void put_control(struct html_sink *out, const struct web_snapshot *snap, const struct web_text *text,
                         enum settings_id id, bool disabled)
 {
@@ -747,6 +791,10 @@ static void put_control(struct html_sink *out, const struct web_snapshot *snap, 
         bool on = settings_get_number(&snap->settings, id) != 0;
         html_sink_printf(out, "<input type=\"submit\" name=\"%s\" value=\"%s\" class=\"%s\"%s>", f->key,
                          on ? "ON" : "OFF", on ? "ok" : "bad", off);
+        return;
+    }
+    if (id == SETTING_HOST_SELECT && !snap->is_panel) {
+        put_ddns_provider(out, snap);
         return;
     }
     if (text != NULL && text->option != NULL) {
@@ -762,9 +810,10 @@ static void put_control(struct html_sink *out, const struct web_snapshot *snap, 
         }
     }
     bool password = f->kind == SETTING_KIND_PASSWORD;
+    /* The DDNS password also takes a DuckDNS token with its hyphens (settings_set_checked stores it without them). */
+    const unsigned max = id == SETTING_PASSWD ? 36u : (unsigned)f->size;
     html_sink_printf(out, "<input type=\"%s\" name=\"%s\" id=\"%s%s\" size=\"%u\" maxlength=\"%u\" value=\"",
-                     password ? "password" : "text", f->key, password ? "Q" : "", f->key, (unsigned)f->size + 2u,
-                     (unsigned)f->size);
+                     password ? "password" : "text", f->key, password ? "Q" : "", f->key, (unsigned)f->size + 2u, max);
     html_sink_put_escaped(out, value);   /* v2.95 wrote the value unescaped */
     html_sink_printf(out, "\"%s>", off);
     if (password) {
@@ -781,17 +830,6 @@ static unsigned ddns_name_rows(struct html_sink *out, const struct web_snapshot 
     };
     char value[SETTINGS_DDNS_NAME_MAX + 1];
 
-    /* OpenRRC presets only fill the existing Custom fields, preserving the stock settings format. */
-    html_sink_put(out, "<tr><td>DDNS server preset</td><td><select id=\"ddnsPreset\" "
-                       "onchange=\"if(this.value){var p=this.value.split('|');"
-                       "document.getElementById('hostSelect').value='1';"
-                       "document.getElementById('ddnsServer').value=p[0];"
-                       "document.getElementById('ddnsCheck').value=p[1];}\">"
-                       "<option value=\"\">Choose a preset</option>"
-                       "<option value=\"ddns.remoterig.com|chkip.remoterig.com\">RemoteRig</option>"
-                       "<option value=\"dynupdate.no-ip.com|checkip.dyndns.org\">No-IP</option>"
-                       "<option value=\"api.dynu.com|checkip.dynu.com\">Dynu</option>"
-                       "</select></td></tr>");
     for (size_t i = 0; i < sizeof ROWS / sizeof ROWS[0]; ++i) {
         settings_get_ddns_name(&snap->settings, ROWS[i].which, value);
         html_sink_printf(out, "<tr><td>%s</td><td><input type=\"text\" name=\"%s\" id=\"%s\" size=\"%u\" maxlength=\"%u\" value=\"",
@@ -803,6 +841,71 @@ static unsigned ddns_name_rows(struct html_sink *out, const struct web_snapshot 
     return (unsigned)(sizeof ROWS / sizeof ROWS[0]);
 }
 
+/* Help under a control: one line in view, the rest behind "More". Both are fixed markup of this file. */
+static void put_help(struct html_sink *out, const char *line, const char *more)
+{
+    html_sink_put(out, "<p class=\"sub\">");
+    html_sink_put(out, line);
+    html_sink_put(out, "</p><details class=\"sub\"><summary>More</summary><p>");
+    html_sink_put(out, more);
+    html_sink_put(out, "</p></details>\n");
+}
+
+/* OpenRRC addition: the saved DDNS accounts (settings/ddns_slots.h) as one drop-down. Script-only POSTs like the options below. A
+ * choice changes the live settings, so the page is loaded again and offers Apply changes. */
+static void put_ddns_slots(struct html_sink *out, const struct web_snapshot *snap)
+{
+    const char *host = settings_get_string(&snap->settings, SETTING_HOST_NAME_OWN);
+    const bool stored = snap->ddns_slot_current >= 0;
+
+    html_sink_put(out, "<h2>DDNS setup</h2>\n<table border=\"0\"><tr><td>Setup in use</td><td><select id=\"ds\" autocomplete=\"off\">");
+    if (!stored) {   /* the live account is new or was changed */
+        html_sink_put(out, "<option value=\"\">");
+        html_sink_put_escaped(out, host[0] != '\0' ? host : "New setup");
+        html_sink_put(out, "</option>");
+    }
+    for (int i = 0; i < DDNS_SLOTS_COUNT; ++i) {
+        if (snap->ddns_slots[i][0] == '\0')
+            continue;
+        html_sink_printf(out, "<option value=\"u%d\"%s>", i, i == snap->ddns_slot_current ? " selected" : "");
+        html_sink_put_escaped(out, snap->ddns_slots[i]);
+        html_sink_put(out, !stored && strcmp(host, snap->ddns_slots[i]) == 0 ? " (saved copy)</option>" : "</option>");
+    }
+    if (host[0] != '\0')
+        html_sink_put(out, "<option value=\"n0\">Add new setup...</option>");
+    html_sink_put(out, "</select>");
+    if (host[0] != '\0')
+        html_sink_put(out, " <button type=\"button\" class=\"b3\" id=\"dd\">Delete</button>");
+    html_sink_put(out, "</td></tr>");
+    if (snap->message[0] != '\0') {   /* the setup the unit runs now; a change that waits for Apply changes is not in it */
+        const char *cls = strncmp(snap->message, "OK", 2) == 0 ? "ok" : strncmp(snap->message, "Error", 5) == 0 ? "bad" : "";
+        html_sink_printf(out, "<tr><td>Status</td><td class=\"%s\">", cls);
+        html_sink_put_escaped(out, snap->message);
+        html_sink_put(out, "</td></tr>");
+    }
+    html_sink_put(out, "</table><span id=\"ds-r\" role=\"status\"></span>");
+    _Static_assert(DDNS_SLOTS_COUNT == 3, "the help text names the number of setups");
+    put_help(out, "Switch between saved setups here, then press Apply changes.",
+             "Choosing a setup loads it into the fields below, and the setup you leave is saved on the unit. To try another "
+             "provider, choose Add new setup: changing the fields of a setup replaces it. The unit holds up to 3 setups, shared by all "
+             "profiles and not in the settings backup. The control unit must call the host name in use. "
+             "<a href=\"latestDynDNSMsg\">Last DDNS reply</a>");
+    html_sink_put(out, "<script>{\n");
+    html_sink_put(out, ACTION_JS);
+    html_sink_printf(out, "const l = document.getElementById('ds'), d = document.getElementById('dd'), r = document.getElementById('ds-r');\n"
+                          "const was = l.value;\n"
+                          "const go = async (a) => {\n"
+                          "  let s = 0;\n"
+                          "  try { s = (await act('/ddns-slot', 'ddns-slot', 'slot=' + a)).status; } catch (_) {}\n"
+                          "  if (s === 200) return location.reload();\n"
+                          "  l.value = was; r.className = 'bad';\n"
+                          "  r.textContent = s === 409 ? 'Error: the unit holds %d DDNS setups. Delete one first.' : 'Error: not changed. Log in again and retry.';\n"
+                          "};\n", DDNS_SLOTS_COUNT);
+    html_sink_put(out, "l.onchange = () => { if (l.value) go(l.value); };\n"
+                       "if (d) d.onclick = () => { if (confirm('Delete the DDNS setup ' + l.selectedOptions[0].text + '?')) go('d0'); };\n"
+                       "}</script>\n");
+}
+
 /* OpenRRC option (not in v2.95) on the Audio page: a form of its own, because the settings form above writes the v2.95 settings
  * image. One ON/OFF button like the receive playout options below it (not a primary button: the page keeps one, Submit or
  * Apply changes). A click applies at once and goes to the OpenRRC options record ("audio=1" turns the stream off). */
@@ -812,9 +915,10 @@ static void put_audio_stream(struct html_sink *out, const struct web_snapshot *s
     html_sink_printf(out, "<h2>Audio stream</h2>\n<form id=\"as\"><table border=\"0\"><tr><td>Audio stream</td><td>"
                           "<input type=\"submit\" id=\"as-v\" value=\"%s\" class=\"%s\"></td></tr></table>"
                           "<span id=\"as-r\" role=\"status\"></span>", on ? "ON" : "OFF", on ? "ok" : "bad");
-    html_sink_put(out, "<p class=\"sub\">Off: this unit sends only a silent keep-alive packet about once a second and does not play the other "
-                       "unit's audio. The call, PTT and serial data go on. For digital modes whose audio does not use this link. "
-                       "Set it on both units. A click applies at once and is kept after a restart.</p></form>\n<script>{\n");
+    put_help(out, "Turn it off on both units for digital modes that do not use this audio.",
+             "Off: this unit sends one silent packet a second and plays no audio. "
+             "Calls, PTT and serial data go on. A click applies at once and is kept.");
+    html_sink_put(out, "</form>\n<script>{\n");
     html_sink_put(out, ACTION_JS);
     html_sink_put(out, "const b = document.getElementById('as-v'), r = document.getElementById('as-r');\n"
                        "const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
@@ -838,13 +942,13 @@ static void put_leave_radio_on(struct html_sink *out, const struct web_snapshot 
     html_sink_printf(out, "<h2>Radio power</h2>\n<form id=\"lr\"><table border=\"0\"><tr><td>Leave radio on after a call</td><td>"
                           "<input type=\"submit\" id=\"lr-v\" value=\"%s\" class=\"%s\"></td></tr></table>"
                           "<span id=\"lr-r\" role=\"status\"></span>", on ? "ON" : "OFF", on ? "ok" : "bad");
-    html_sink_put(out, "<p class=\"sub\">On: when the call ends or the link is lost, this unit does not switch the radio off: it sends no "
-                       "power-off command, does not press the power key and keeps the radio's power line on. PTT is still released.</p>"
-                       "<p class=\"sub\">The radio can still go off if it is powered through OUT0, OUT1 or OUT2 (for example an output "
-                       "set to Connect), if your software sends a power-off command, or if this unit restarts. A radio held on by its "
-                       "power line may not switch off at its front panel: turn this option off first. "
-                       "A click applies at once and is kept after a restart.</p></form>\n"
-                       "<script>{\n");
+    put_help(out, "On: this unit does not switch the radio off when the call ends or the link is lost. PTT is still released.",
+             "The unit sends no power-off command, does not press the power key and keeps the radio's power line on. "
+             "The radio can still go off if it is powered through OUT0, OUT1 or OUT2 (for example an output "
+             "set to Connect), if your software sends a power-off command, or if this unit restarts. A radio held on by its "
+             "power line may not switch off at its front panel: turn this option off first. "
+             "A click applies at once and is kept after a restart.");
+    html_sink_put(out, "</form>\n<script>{\n");
     html_sink_put(out, ACTION_JS);
     html_sink_put(out, "const b = document.getElementById('lr-v'), r = document.getElementById('lr-r');\n"
                        "const say = (text, bad) => { r.textContent = text; r.className = bad ? 'bad' : ''; };\n"
@@ -877,10 +981,11 @@ static void put_rx_playout(struct html_sink *out, const struct web_snapshot *sna
         html_sink_printf(out, "<tr><td>%s</td><td><input type=\"submit\" data-rx=\"%u\" value=\"%s\" class=\"%s\"></td></tr>",
                          ROWS[i].label, (unsigned)ROWS[i].bit, on ? "ON" : "OFF", on ? "ok" : "bad");
     }
-    html_sink_put(out, "</table><span id=\"rx-r\" role=\"status\"></span>"
-                       "<p class=\"sub\">Smooth playout keeps the timing when a packet is missing. Loss concealment fills short "
-                       "gaps with quiet noise. Adaptive delay starts at the receive jitter delay (Transport tuning) and follows the link. The last two "
-                       "include smooth playout. A click saves; it applies from the next call.</p></form>\n<script>{\n");
+    html_sink_put(out, "</table><span id=\"rx-r\" role=\"status\"></span>");
+    put_help(out, "For a poor link. A click saves; it applies from the next call.",
+             "Smooth playout keeps the timing when a packet is lost. Loss concealment fills gaps with quiet noise. "
+             "Adaptive delay starts at the receive jitter delay and follows the link. Both include smooth playout.");
+    html_sink_put(out, "</form>\n<script>{\n");
     html_sink_put(out, ACTION_JS);
     html_sink_put(out, "const f = document.getElementById('rx'), r = document.getElementById('rx-r');\n"
                        "const bs = [...f.querySelectorAll('input[data-rx]')];\n"
@@ -911,7 +1016,7 @@ static size_t section_rows(const struct web_snapshot *snap, const struct web_sec
     for (size_t k = 0; k < sec->count; ++k) {
         n += field_shown(snap, sec->ids[k]) ? 1u : 0u;
     }
-    return n + (sec->ddns_servers && !snap->is_panel ? 3u : 0u);
+    return n + (sec->ddns_servers && !snap->is_panel ? 2u : 0u);
 }
 
 /* True if a text field of the section that the page shows holds a value: a folded section is then drawn open. */
@@ -955,15 +1060,15 @@ static void put_note(struct html_sink *out, const struct web_snapshot *snap, enu
     case WEB_NOTE_DDNS_SERVICE:
         /* lock_peer_host (app_sip.c): with the check interval at Off, the radio unit takes its host name from the SIP requests
          * of the control unit. */
-        html_sink_put(out, "<p class=\"sub\">Off stops the updates; the unit then takes its host name from the address the "
-                           "control unit calls. With 'members.dyndns.org' the unit fills in that service's servers. With "
-                           "'Custom', also enter your provider's update server (DynDNS2 update requests) and an IP check server "
-                           "that answers like checkip.dyndns.org (\"Current IP Address: ...\"). A preset fills in both servers "
-                           "(this needs JavaScript; without it, type them in). Values already stored on the unit are kept.</p>");
+        put_help(out, "Choose your provider, and a check interval other than Off to start the updates.",
+                 "With Off, the unit takes its host name from the address the control unit calls. With Custom, enter your "
+                 "provider's update server (DynDNS2 update requests) and an IP check server that answers like checkip.dyndns.org "
+                 "(\"Current IP Address: ...\"). The other choices fill in both servers; without JavaScript, use Custom.");
         break;
     case WEB_NOTE_DDNS_ACCOUNT:
-        html_sink_put(out, "<p class=\"sub\">Updates use plain HTTP: the user name and password cross the network unencrypted. "
-                           "<a href=\"latestDynDNSMsg\">Last DDNS reply</a></p>");
+        put_help(out, "Updates use plain HTTP: the user name and password cross the network unencrypted.",
+                 "For DuckDNS, enter the full host name (name.duckdns.org), the user name nouser and your token as the password.");
+        put_ddns_provider_script(out);
         break;
     case WEB_NOTE_OUTPUTS:
         if (!snap->is_panel) {
@@ -1077,6 +1182,8 @@ bool web_page_settings(struct html_sink *out, const struct web_snapshot *snap, c
      * Submit or Apply changes). They come first, so the settings form ends the page with its Submit button. */
     if (page == WEB_PAGE_RADIO && snap->leave_radio_on != WEB_LEAVE_RADIO_ON_NONE)
         put_leave_radio_on(out, snap);
+    if (page == WEB_PAGE_DDNS && !snap->is_panel && snap->ddns_slot_current != WEB_DDNS_SLOTS_NOT_OFFERED)
+        put_ddns_slots(out, snap);
     if (page == WEB_PAGE_AUDIO && snap->audio_off != WEB_AUDIO_OFF_NONE)
         put_audio_stream(out, snap);
     if (page == WEB_PAGE_AUDIO && snap->rx_playout != WEB_RX_PLAYOUT_NONE)

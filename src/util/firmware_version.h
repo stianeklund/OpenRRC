@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* OpenRRC firmware version: what Setup Manager (HID op 2), the discovery reply, the web pages and the system report show.
  *
- * Deliberate deviation: the vendor firmware reports its release, 2.95. OpenRRC reports its own, 3.0. Setup Manager parses
+ * Deliberate deviation: the vendor firmware reports its release, 2.95. OpenRRC reports its own, 3.1. Setup Manager parses
  * this as numbers and enables features from it (profiles >= 2.44, multi-profile setup >= 2.75, Wi-Fi tab >= 2.57), so it
  * must stay above 2.75, and each part must be 255 or less.
  *
@@ -12,9 +12,9 @@
 
 enum {
     FIRMWARE_VERSION_MAJOR = 3,
-    FIRMWARE_VERSION_MINOR = 0
+    FIRMWARE_VERSION_MINOR = 1
 };
 
-#define FIRMWARE_VERSION_TEXT "3.0"
+#define FIRMWARE_VERSION_TEXT "3.1"
 
 #endif

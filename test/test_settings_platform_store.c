@@ -77,12 +77,17 @@ static void test_factory_reset_save_and_load_round_trip(void)
     memset(&chip.mem[0x103000], 0x00, 0x1000);
     memset(&chip.mem[0x160000], 0x00, 0x1000);
     memset(&chip.mem[0x16a000], 0x11, 0x1000);   /* just outside the erased range */
+    memset(&chip.mem[0x118000], 0x11, 0x1000);   /* the OpenRRC options stay */
+    memset(&chip.mem[0x119000], 0x11, 0x2000);   /* saved DDNS accounts: they hold passwords */
     hal.factory_reset(hal.ctx, SETTINGS_PLATFORM_DEVICE_TYPE_PANEL, SETTINGS_PLATFORM_DEFAULT_PROGRAM_MODE);
     CHECK_EQ_INT(SPI_FLASH_PROTECT_ALL, chip.status);
     CHECK_EQ_INT(0xff, chip.mem[0x101000]);
     CHECK_EQ_INT(0xff, chip.mem[0x103fff]);
     CHECK_EQ_INT(0xff, chip.mem[0x160000]);
     CHECK_EQ_INT(0x11, chip.mem[0x16a000]);
+    CHECK_EQ_INT(0x11, chip.mem[0x118000]);
+    CHECK_EQ_INT(0xff, chip.mem[0x119000]);
+    CHECK_EQ_INT(0xff, chip.mem[0x11a000]);
     CHECK(chip.mem[0] != 0xff);                  /* profile 0 written */
 
     struct settings s;

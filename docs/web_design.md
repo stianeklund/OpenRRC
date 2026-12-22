@@ -68,7 +68,8 @@ The I/O page shows each output as a button that toggles it, and the Audio page d
 
 There is no help frame: the main frame always has the same width. Help goes on the page, next to the controls it is about.
 
-- A hint of one or two sentences is a `<p class="sub">` under its section (`enum web_note` in `web_layout.h`, text in `put_note()`).
+- A hint is a `<p class="sub">` under its section (`enum web_note` in `web_layout.h`, text in `put_note()`). If it needs more
+  than one or two sentences, use `put_help()`: the line that helps most stays in view, the rest is behind "More".
 - A reference table (typical baud rates, the CW pot LED patterns) is a `<details>` with a `<summary>`, closed by default.
 - A section of rarely used text fields can be folded (`fold` in the section table): it is drawn closed while all its fields
   are empty. Only Wi-Fi slots 3 to 8 are folded. Folded fields are still part of the settings form.

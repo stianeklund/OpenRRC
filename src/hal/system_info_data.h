@@ -10,7 +10,7 @@
 struct system_info_data {
     bool mini_variant;            /* "K3/0 Mini" hardware variant */
     uint8_t hw_revision;          /* 0..8 */
-    uint8_t sw_major, sw_minor;   /* firmware version (util/firmware_version.h): "3.0" is 3 and 0 */
+    uint8_t sw_major, sw_minor;   /* firmware version (util/firmware_version.h): "3.1" is 3 and 1 */
     bool bootloader_magic_ok;     /* word at flash 0x20 equals 0xaabbccdd */
     uint32_t bootloader_word;     /* word at flash 0x24: version in the low 16 bits */
     const char *compiler;         /* e.g. a "4.6.2" style string */

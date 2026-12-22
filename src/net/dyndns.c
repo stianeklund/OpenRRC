@@ -205,10 +205,22 @@ void dyndns_init(struct dyndns *d, const struct dyndns_hal *hal, const struct tc
 
 static bool len_ok(const char *s) { size_t n = strlen(s); return n >= 4 && n <= 32; }
 
+/* "user:password" for the Basic credentials. A DuckDNS token (a UUID, 36 characters) is stored without its hyphens, because the
+ * password field of the settings image holds 32: they are put back here. */
+static void put_userpass(char *out, size_t cap, const struct dyndns_config *cfg)
+{
+    const char *p = cfg->password;
+
+    if (text_find(cfg->dyndns_update_host, "duckdns.org") != NULL && strlen(p) == 32 && strspn(p, "0123456789abcdefABCDEF") == 32)
+        (void)fmt_snprintf(out, cap, "%s:%.8s-%.4s-%.4s-%.4s-%s", cfg->username, p, p + 8, p + 12, p + 16, p + 20);
+    else
+        (void)fmt_snprintf(out, cap, "%s:%s", cfg->username, p);
+}
+
 /* Validates the settings and prepares the check interval and the Basic credentials. */
 static bool load_config(struct dyndns *d, const struct dyndns_config *now)
 {
-    char userpass[DYNDNS_HOST_MAX * 2];
+    char userpass[DYNDNS_HOST_MAX * 2 + 4];   /* 4: the hyphens of a DuckDNS token */
     struct dyndns_config *cfg = &d->cfg;
 
     *cfg = *now;
@@ -236,7 +248,7 @@ static bool load_config(struct dyndns *d, const struct dyndns_config *now)
 
         d->reload = ticks - 1u <= 0x256u ? DYNDNS_MIN_CHECK_TICKS : ticks;
     }
-    (void)fmt_snprintf(userpass, sizeof userpass, "%s:%s", cfg->username, cfg->password);
+    put_userpass(userpass, sizeof userpass, cfg);
     if (dyndns_base64_encode((const uint8_t *)userpass, strlen(userpass), d->credentials_b64, 0x40) == (size_t)-1) {
         dprint(d, 1, "dyndns: not started: user name and password are too long\n");
         return false;
@@ -270,13 +282,73 @@ size_t dyndns_describe_status(const struct dyndns *d, char *buf, size_t cap)
 }
 
 
+void dyndns_status_text(const struct dyndns *d, char *buf, size_t cap)
+{
+    const enum dyndns_error err = d->last_error != DYNDNS_ERR_NONE ? d->last_error : (enum dyndns_error)d->prev_error;
+    const char *host = d->cfg.hostname, *check = d->cfg.ip_check_host, *update = d->cfg.dyndns_update_host;
+    const char *why;
+
+    if (!d->loaded) {
+        struct dyndns_config now;
+
+        d->hal.settings(d->hal.ctx, &now);
+        if (now.check_interval_minutes == 0)
+            (void)fmt_snprintf(buf, cap, "Off");
+        else if (err == DYNDNS_ERR_NONE)
+            (void)fmt_snprintf(buf, cap, "Not checked yet. The first check comes in %u seconds.", (unsigned)d->prescaler);
+        else
+            (void)fmt_snprintf(buf, cap, "Error: not started. Fill in the servers and the host name.");
+        return;
+    }
+    switch (err) {
+    case DYNDNS_ERR_NONE:
+        (void)fmt_snprintf(buf, cap, "Checking now");
+        break;
+    case DYNDNS_ERR_NO_UPDATE_NEEDED:
+        (void)fmt_snprintf(buf, cap, "OK: %s is at %s. Next check in %u min.", host, d->external_ip_text,
+                           (unsigned)(d->prescaler / 60u + 1u));
+        break;
+    case DYNDNS_ERR_PROVIDER_PARSE_FAILED:
+        why = d->refusal == DYNDNS_REFUSED_LOGIN     ? "the user name or password"
+              : d->refusal == DYNDNS_REFUSED_HOST    ? "the host name"
+              : d->refusal == DYNDNS_REFUSED_BLOCKED ? "the update: the host name is blocked for abuse"
+                                                     : "the update";
+        (void)fmt_snprintf(buf, cap, "Error: %s refused %s. Next try in %u min.", update, why,
+                           (unsigned)(d->prescaler / 60u + 1u));
+        break;
+    case DYNDNS_ERR_OWN_DNS_TIMEOUT:
+    case DYNDNS_ERR_CHECK_DNS_TIMEOUT:
+    case DYNDNS_ERR_PROVIDER_DNS_TIMEOUT:
+        (void)fmt_snprintf(buf, cap, "Error: no DNS entry found for %s.",
+                           err == DYNDNS_ERR_OWN_DNS_TIMEOUT ? host : err == DYNDNS_ERR_CHECK_DNS_TIMEOUT ? check : update);
+        break;
+    case DYNDNS_ERR_CONNECT_FAILED:
+    case DYNDNS_ERR_WRITE_FAILED:
+    case DYNDNS_ERR_CONNECT_TIMEOUT:
+    case DYNDNS_ERR_SEND_TIMEOUT:
+    case DYNDNS_ERR_ANSWER_TIMEOUT:
+        (void)fmt_snprintf(buf, cap, "Error: no usable answer from %s.", check);
+        break;
+    case DYNDNS_ERR_PROVIDER_CONNECT_FAILED:
+    case DYNDNS_ERR_PROVIDER_WRITE_FAILED:
+    case DYNDNS_ERR_PROVIDER_CONNECT_TIMEOUT:
+    case DYNDNS_ERR_PROVIDER_SEND_TIMEOUT:
+    case DYNDNS_ERR_PROVIDER_RECV_TIMEOUT:
+        (void)fmt_snprintf(buf, cap, "Error: no answer from %s.", update);
+        break;
+    default:
+        (void)fmt_snprintf(buf, cap, "Error: the last check failed (code %u).", (unsigned)err);
+        break;
+    }
+}
+
 static void goto_state(struct dyndns *d, enum dyndns_state st, int32_t timeout_ticks)
 {
     d->state = st;
     d->timer = timeout_ticks;
 }
 
-/* An error: the module waits `DYNDNS_RETRY_TICKS` before it starts over. */
+/* An error other than a refused update: the module waits `DYNDNS_RETRY_TICKS` before it starts over. */
 static void fail(struct dyndns *d, enum dyndns_state next, enum dyndns_error err)
 {
     d->state = next;
@@ -301,6 +373,8 @@ static enum lookup resolve(struct dyndns *d, const char *host, uint8_t ip[4])
 static void start_check(struct dyndns *d)
 {
     dprint(d, 0, "dyndns: checking the external address\n");
+    if (d->last_error != DYNDNS_ERR_NONE)
+        d->prev_error = (uint8_t)d->last_error;
     d->last_error = DYNDNS_ERR_NONE;
     if (!dyndns_build_check_request(d->cfg.ip_check_host, d->request, sizeof d->request, &d->request_len)) {
         dprint(d, 0, "dyndns: cannot build the check request\n");
@@ -437,6 +511,29 @@ static bool answer_has_body(char *reply)
     return p != NULL && p[4 + strspn(p + 4, " \r\n")] != '\0';
 }
 
+/* From the first word of the body (DynDNS2 answer codes; DuckDNS answers "bad"), or HTTP status 401. */
+static enum dyndns_refusal refusal_of(char *reply)
+{
+    static const struct { char code[9]; uint8_t meaning; } CODES[] = {
+        {"badauth", DYNDNS_REFUSED_LOGIN}, {"bad", DYNDNS_REFUSED_LOGIN}, {"nohost", DYNDNS_REFUSED_HOST},
+        {"notfqdn", DYNDNS_REFUSED_HOST}, {"abuse", DYNDNS_REFUSED_BLOCKED},
+    };
+    const char *head = text_find(reply, "HTTP/");
+    const char *body = text_find(reply, "\r\n\r\n");
+
+    if (head != NULL && strncmp(head + 8, " 401", 4) == 0)   /* after "HTTP/1.x" */
+        return DYNDNS_REFUSED_LOGIN;
+    if (body == NULL)
+        return DYNDNS_REFUSED_OTHER;
+    body += strspn(body, " \r\n");
+    for (size_t i = 0; i < sizeof CODES / sizeof CODES[0]; ++i) {
+        const size_t n = strlen(CODES[i].code);
+        if (strncmp(body, CODES[i].code, n) == 0 && body[n] <= ' ')
+            return (enum dyndns_refusal)CODES[i].meaning;
+    }
+    return DYNDNS_REFUSED_OTHER;
+}
+
 static void tick_provider_answer(struct dyndns *d)
 {
     if (tcp_client_recv_complete(&d->tcp) && answer_has_body(d->tcp.recv_buf)) {
@@ -447,7 +544,9 @@ static void tick_provider_answer(struct dyndns *d)
             d->last_error = DYNDNS_ERR_NO_UPDATE_NEEDED;
         } else {
             d->last_error = DYNDNS_ERR_PROVIDER_PARSE_FAILED;
-            d->prescaler = DYNDNS_RETRY_TICKS;
+            d->refusal = (uint8_t)refusal_of(d->tcp.recv_buf);
+            /* OpenRRC deviation: the next try comes after the check interval (tick_idle set it). v2.95 tries again after
+             * DYNDNS_RETRY_TICKS, and a provider can block a host name for repeated refused updates. */
         }
         d->state = DYNDNS_UPDATE_CLOSE;
     } else if (d->timer == 0) {

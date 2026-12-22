@@ -248,13 +248,13 @@ static void test_version_and_hardware(void)
     struct rig r;
     rig_init(&r);
     simple(&r, 2);
-    expect_text(&r, 0, 6, "000.000.003.000|P=U");
+    expect_text(&r, 0, 6, "000.000.003.001|P=U");
 
     r.version.bootloader_marker = true;
     r.version.bootloader_word = 0x0107;
     r.version.eth_running = true;
     simple(&r, 2);
-    expect_text(&r, 1, 6, "001.007.003.000|P=N");
+    expect_text(&r, 1, 6, "001.007.003.001|P=N");
 
     r.version.hardware_revision = 7;
     simple(&r, 5);

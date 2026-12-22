@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "settings/ddns_slots.h"
 #include "settings/settings_platform_store.h"
 
 #include <string.h>
@@ -126,7 +127,7 @@ uint8_t settings_platform_store_stored_profile(struct settings_platform_store *p
     return 0;
 }
 
-/* Defaults for the unit type to the active profile, then every stored profile erased. */
+/* Defaults for the unit type to the active profile, then every stored profile and the saved DDNS accounts erased. */
 static void store_factory_reset(void *ctx, uint8_t device_type, uint8_t program_mode)
 {
     struct settings_platform_store *p = ctx;
@@ -136,6 +137,7 @@ static void store_factory_reset(void *ctx, uint8_t device_type, uint8_t program_
     const enum settings_unit unit = device_type == SETTINGS_PLATFORM_DEVICE_TYPE_PANEL ? SETTINGS_UNIT_PANEL : SETTINGS_UNIT_RADIO;
     if (settings_store_factory_reset(&p->store, &image, unit, program_mode)) {
         (void)firmware_update_erase_profiles(p->flash);
+        (void)ddns_slots_erase(&p->store.flash);
     }
 }
 

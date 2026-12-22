@@ -404,27 +404,27 @@ void status_page_write_overview(struct html_sink *s, const struct status_page_in
     link_error_row(s, in);
     /* Two independent columns (main.css .col), so a short box does not leave a gap under itself as a grid row would. */
     html_sink_put(s, "</table></section></div>\n<h2 class=\"lbl\">Diagnostics</h2><div class=\"acc pair\"><div class=\"col\">"
-                     "<details open><summary>Signaling &amp; audio</summary><table>\n");
+                     "<section><h2>Signaling &amp; audio</h2><table>\n");
     sip_state_row(s, in);   /* the summary cards already show the RTP and UDP counters */
     audio_rows(s, in, false);
-    html_sink_put(s, "</table></details>\n<details open><summary>Network</summary><table>\n");
+    html_sink_put(s, "</table></section>\n<section><h2>Network</h2><table>\n");
     network_rows(s, in, false);
     if (!in->is_panel) {
         radio_only_rows(s, in, false);
     }
     html_sink_row(s, "DNS lookup", in->dns_status != NULL ? in->dns_status : "");
     html_sink_row(s, "Common network settings", in->common_network ? "Yes" : "No");
-    html_sink_put(s, "</table></details></div>\n<div class=\"col\"><details open><summary>Network ports</summary>"
+    html_sink_put(s, "</table></section></div>\n<div class=\"col\"><section><h2>Network ports</h2>"
                      "<table class=\"ports\"><tr><th scope=\"col\">Protocol</th><th scope=\"col\">Local</th>"
                      "<th scope=\"col\">Peer</th><th scope=\"col\">External</th></tr>\n");
     port_row(s, "SIP", in->sip_in_port, in->sip_out_port, in->external_sip_port);
     port_row(s, "Audio", in->audio_in_port, in->audio_out_port, in->external_audio_port);
     port_row(s, "Command", in->cmd_in_port, in->cmd_out_port, in->external_cmd_port);
-    html_sink_put(s, "</table></details>\n<details open><summary>Physical I/O</summary><table>\n");
+    html_sink_put(s, "</table></section>\n<section><h2>Physical I/O</h2><table>\n");
     html_sink_row(s, in->is_panel ? "P5.4" : "P5.2", on_off(in->pin_p5));
     io_rows(s, in);
     antenna_row(s, in);
-    html_sink_put(s, "</table></details></div></div>\n");
+    html_sink_put(s, "</table></section></div></div>\n");
 }
 
 size_t status_page_build(char *out, size_t cap, const struct status_page_input *in)

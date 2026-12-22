@@ -55,7 +55,7 @@ _Static_assert(WEB_ROUTE_MESSAGE <= UINT8_MAX, "routes fit GET_ROUTE");
 
 static const struct http_post_entry POST_TABLE[WEB_POST_ROUTE_COUNT] = {
     {"/flash"}, {"/settings"}, {"/importSettings"}, {"/profilesPOST"}, {"/login"}, {"/device-role"}, {"/twin-cat"}, {"/audio-stream"}, {"/radio-power"},
-    {"/rx-playout"}, {"/sidetone-sources"},
+    {"/rx-playout"}, {"/sidetone-sources"}, {"/ddns-slot"},
 };
 
 enum {
@@ -64,6 +64,7 @@ enum {
     NEED_WIFI = 1u << 2,
     NEED_PROFILES = 1u << 3,
     NEED_DYNDNS = 1u << 4,
+    NEED_DDNS_SLOTS = 1u << 5,
     EXPORT_HEAD_MAX = 384        /* the response head of /exportHTML is about 250 bytes */
 };
 
@@ -215,6 +216,13 @@ static struct web_snapshot *take_snapshot(struct web_server *w, const struct htt
         w->env.sidetone_sources_get != NULL && w->env.sidetone_sources_set != NULL
             ? (uint8_t)(w->env.sidetone_sources_get(w->env.ctx) & (WEB_ST_KEY_INPUT | WEB_ST_PADDLE | WEB_ST_WINKEYER))
             : WEB_SIDETONE_SOURCES_NONE;
+    snap->ddns_slot_current = WEB_DDNS_SLOTS_NOT_OFFERED;
+    if ((needs & NEED_DDNS_SLOTS) && !snap->is_panel && w->env.ddns_slots_get != NULL && w->env.ddns_slots_action != NULL) {
+        snap->ddns_slot_current = (int8_t)w->env.ddns_slots_get(w->env.ctx, snap->ddns_slots);
+    }
+    if ((needs & NEED_DDNS_SLOTS) && !snap->is_panel && w->env.dyndns_status != NULL) {
+        w->env.dyndns_status(w->env.ctx, snap->message, sizeof snap->message);
+    }
 
     if (needs & (NEED_INFO | NEED_STATUS)) {
         snapshot_info(w, snap);
@@ -480,8 +488,8 @@ static unsigned route_needs(enum web_route route)
     switch (route) {
     case WEB_ROUTE_MENU: return NEED_INFO;                   /* the build ID in the footer */
     case WEB_ROUTE_BANNER: return NEED_PROFILES;             /* the active profile */
-    case WEB_ROUTE_INFO:
-    case WEB_ROUTE_SETTINGS: return NEED_INFO;
+    case WEB_ROUTE_INFO: return NEED_INFO;
+    case WEB_ROUTE_SETTINGS: return NEED_INFO | NEED_DDNS_SLOTS;
     case WEB_ROUTE_STATUS: return NEED_STATUS;
     case WEB_ROUTE_EXPORT_HTML: return NEED_INFO | NEED_STATUS;
     case WEB_ROUTE_WIFISCAN: return NEED_WIFI;
@@ -674,6 +682,7 @@ static enum web_post_kind post_kind_of(const char *path)
     if (strcmp(path, "/radio-power") == 0) return WEB_POST_KIND_RADIO_POWER;
     if (strcmp(path, "/rx-playout") == 0) return WEB_POST_KIND_RX_PLAYOUT;
     if (strcmp(path, "/sidetone-sources") == 0) return WEB_POST_KIND_SIDETONE_SOURCES;
+    if (strcmp(path, "/ddns-slot") == 0) return WEB_POST_KIND_DDNS_SLOT;
     return WEB_POST_NONE;
 }
 
@@ -788,7 +797,8 @@ static int post_start(struct web_server *w, struct http_conn *c, const char *pat
     w->post.kind = kind;
     w->post.owner_pcb = c->pcb;
     if (kind == WEB_POST_KIND_DEVICE_ROLE || kind == WEB_POST_KIND_TWIN_CAT || kind == WEB_POST_KIND_AUDIO_STREAM ||
-        kind == WEB_POST_KIND_RADIO_POWER || kind == WEB_POST_KIND_RX_PLAYOUT || kind == WEB_POST_KIND_SIDETONE_SOURCES)
+        kind == WEB_POST_KIND_RADIO_POWER || kind == WEB_POST_KIND_RX_PLAYOUT || kind == WEB_POST_KIND_SIDETONE_SOURCES ||
+        kind == WEB_POST_KIND_DDNS_SLOT)
         return WEB_POST_HEADERS;
     if (kind == WEB_POST_KIND_IMPORT) {
         settings_import_init(&w->post.import);
@@ -813,7 +823,7 @@ static const char *header_value(const char *line, const char *name)
     return line;
 }
 
-/* The fixed body lengths of the script-only POSTs: "type=radio" / "type=control", "pass=XX", "audio=X", "leave=X", "rx=XXX", "st=XXX". 0: not
+/* The fixed body lengths of the script-only POSTs: "type=radio" / "type=control", "pass=XX", "audio=X", "leave=X", "slot=XX", "rx=XXX", "st=XXX". 0: not
  * accepted. */
 static size_t action_body_length(enum web_post_kind kind, const char *value)
 {
@@ -826,7 +836,7 @@ static size_t action_body_length(enum web_post_kind kind, const char *value)
     }
     if (kind == WEB_POST_KIND_RX_PLAYOUT || kind == WEB_POST_KIND_SIDETONE_SOURCES)
         return strcmp(value, "6") == 0 ? sizeof "rx=000" - 1 : 0;   /* "rx=000" and "st=000" are both 6 bytes */
-    return strcmp(value, "7") == 0 ? sizeof "pass=00" - 1 : 0;   /* "pass=XX", "audio=0" and "leave=0" are all 7 bytes */
+    return strcmp(value, "7") == 0 ? sizeof "pass=00" - 1 : 0;   /* "pass=XX", "audio=0", "leave=0" and "slot=u0" are all 7 bytes */
 }
 
 static int post_dispatch(void *ctx, int pcb, const char *path, int state, const char *line)
@@ -844,13 +854,15 @@ static int post_dispatch(void *ctx, int pcb, const char *path, int state, const 
     }
     if (w->post.kind == WEB_POST_KIND_DEVICE_ROLE || w->post.kind == WEB_POST_KIND_TWIN_CAT ||
         w->post.kind == WEB_POST_KIND_AUDIO_STREAM || w->post.kind == WEB_POST_KIND_RX_PLAYOUT ||
-        w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES || w->post.kind == WEB_POST_KIND_RADIO_POWER) {
+        w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES || w->post.kind == WEB_POST_KIND_RADIO_POWER ||
+        w->post.kind == WEB_POST_KIND_DDNS_SLOT) {
         const bool role = w->post.kind == WEB_POST_KIND_DEVICE_ROLE;
         const char *action = role                                              ? "device-role"
                              : w->post.kind == WEB_POST_KIND_TWIN_CAT          ? "twin-cat"
                              : w->post.kind == WEB_POST_KIND_RADIO_POWER       ? "radio-power"
                              : w->post.kind == WEB_POST_KIND_RX_PLAYOUT        ? "rx-playout"
                              : w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES  ? "sidetone-sources"
+                             : w->post.kind == WEB_POST_KIND_DDNS_SLOT         ? "ddns-slot"
                                                                                : "audio-stream";
         struct web_settings_post *p = &w->post.form;
         if (line[0] != '\0') {
@@ -1095,6 +1107,36 @@ static void finish_sidetone_sources(struct web_server *w, struct http_conn *c)
         send_status(w, c, 202, "Applied, not saved");
 }
 
+/* Body of the ddns-slot POST: "slot=" and the action with its slot number, "u1", "n0" or "d0" (new and delete do not use the number). */
+static void finish_ddns_slot(struct web_server *w, struct http_conn *c)
+{
+    const struct web_settings_post *p = &w->post.form;
+    const bool valid = p->field_len == sizeof "slot=u0" - 1 && memcmp(p->field, "slot=", 5) == 0 &&
+                       (p->field[5] == 'n' || p->field[5] == 'u' || p->field[5] == 'd') &&
+                       p->field[6] >= '0' && p->field[6] < '0' + DDNS_SLOTS_COUNT;
+    const char action = valid ? p->field[5] : '\0';
+    const unsigned slot = valid ? (unsigned)(p->field[6] - '0') : 0;
+    post_release(w);
+    if (!valid) {
+        send_status(w, c, 400, "Bad Request");
+        return;
+    }
+    if (is_panel(w->env.settings) || w->env.ddns_slots_action == NULL) {
+        send_status(w, c, 503, "Option unavailable");
+        return;
+    }
+    switch (w->env.ddns_slots_action(w->env.ctx, action, slot)) {
+    case DDNS_SLOTS_OK:
+        w->settings_dirty = true;
+        send_status(w, c, 200, "Saved");
+        break;
+    case DDNS_SLOTS_FULL: send_status(w, c, 409, "No free slot"); break;
+    case DDNS_SLOTS_NO_HOST: send_status(w, c, 422, "No host name"); break;
+    case DDNS_SLOTS_BAD_SLOT: send_status(w, c, 404, "Empty slot"); break;
+    case DDNS_SLOTS_FLASH_ERROR: send_status(w, c, 500, "Not saved"); break;
+    }
+}
+
 static int post_byte(void *ctx, int pcb, const char *path, int state, uint8_t byte)
 {
     (void)path;
@@ -1128,6 +1170,7 @@ static int post_byte(void *ctx, int pcb, const char *path, int state, uint8_t by
     case WEB_POST_KIND_RADIO_POWER:
     case WEB_POST_KIND_RX_PLAYOUT:
     case WEB_POST_KIND_SIDETONE_SOURCES:
+    case WEB_POST_KIND_DDNS_SLOT:
         p->field[p->field_len++] = (char)byte;   /* header phase limits this body to one short field */
         if (--p->content_length != 0)
             return HTTP_POST_BODY_STATE;
@@ -1141,6 +1184,8 @@ static int post_byte(void *ctx, int pcb, const char *path, int state, uint8_t by
             finish_rx_playout(w, c);
         else if (w->post.kind == WEB_POST_KIND_SIDETONE_SOURCES)
             finish_sidetone_sources(w, c);
+        else if (w->post.kind == WEB_POST_KIND_DDNS_SLOT)
+            finish_ddns_slot(w, c);
         else
             finish_twin_cat(w, c);
         return 0;

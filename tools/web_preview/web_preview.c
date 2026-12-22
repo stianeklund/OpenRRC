@@ -133,6 +133,18 @@ int main(int argc, char **argv)
     snap->audio_off = audio ? 0 : WEB_AUDIO_OFF_NONE;
     snap->rx_playout = audio ? WEB_RX_SMOOTH : WEB_RX_PLAYOUT_NONE;
     snap->sidetone_sources = WEB_ST_KEY_INPUT | WEB_ST_PADDLE | WEB_ST_WINKEYER;
+    snap->ddns_slot_current = WEB_DDNS_SLOT_NONE;
+    if (demo) {
+        snap->ddns_slot_current = 1;
+        strcpy(snap->ddns_slots[0], "myunit.example.com");
+        strcpy(snap->ddns_slots[1], "myunit.duckdns.org");
+        settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_SERVER, "www.duckdns.org");
+        settings_set_ddns_name(&snap->settings, SETTINGS_DDNS_CHECK, "checkip.dyndns.org");
+        settings_set_number(&snap->settings, SETTING_HOST_SELECT, 1);
+        settings_set_string(&snap->settings, SETTING_USERNAME, "nouser");
+        strcpy(snap->message, "OK: myunit.duckdns.org is at 192.0.2.10. Next check in 8 min.");
+        (void)settings_set_string(&snap->settings, SETTING_HOST_NAME_OWN, "myunit.duckdns.org");
+    }
     web_snapshot_link_strings(snap);
     if (demo) fill_demo(snap);
     tparams.is_panel = panel;

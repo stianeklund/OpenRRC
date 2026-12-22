@@ -28,7 +28,7 @@ enum {
     WEB_SNAPSHOTS_MAX = 4,             /* most snapshot slots a platform can hand over */
     WEB_QUERY_MAX = 64,
     WEB_ROUTE_COUNT = 28,
-    WEB_POST_ROUTE_COUNT = 11
+    WEB_POST_ROUTE_COUNT = 12
 };
 
 enum web_route {
@@ -68,6 +68,7 @@ struct web_env {
     size_t snapshot_count;
     void (*profiles)(void *ctx, struct web_profile_entry out[WEB_PROFILE_COUNT], uint8_t *selected, bool *any_exists);
     size_t (*dyndns_message)(void *ctx, char *out, size_t cap);
+    void (*dyndns_status)(void *ctx, char *out, size_t cap);   /* one sentence for the Dynamic DNS page; may be NULL */
     /* Binary assets by URI ("/openrrc.svg", "/favicon.ico"); false: not available (404). */
     bool (*asset)(void *ctx, const char *path, const uint8_t **data, size_t *len);
 
@@ -99,6 +100,11 @@ struct web_env {
      * set: applies at once and saves only the OpenRRC options record; false when the save failed. Both NULL: not shown. */
     uint8_t (*sidetone_sources_get)(void *ctx);
     bool (*sidetone_sources_set)(void *ctx, uint8_t bits);
+    /* Saved DDNS accounts (OpenRRC, settings/ddns_slots.h), radio unit. get: fills the host names, returns the slot that equals the
+     * live account or -1. action, on the live settings (not saved: Apply changes): 'u' loads `slot`, 'n' starts a new account,
+     * 'd' deletes the live account and its slot. Both NULL: the page does not show them. */
+    int (*ddns_slots_get)(void *ctx, char hosts[DDNS_SLOTS_COUNT][SETTINGS_DDNS_NAME_MAX + 1]);
+    enum ddns_slots_status (*ddns_slots_action)(void *ctx, char action, unsigned slot);
 };
 
 struct web_request {
@@ -124,7 +130,7 @@ struct web_job {
 enum web_post_kind {
     WEB_POST_NONE, WEB_POST_KIND_SETTINGS, WEB_POST_KIND_PROFILES, WEB_POST_KIND_LOGIN, WEB_POST_KIND_IMPORT,
     WEB_POST_KIND_DEVICE_ROLE, WEB_POST_KIND_TWIN_CAT, WEB_POST_KIND_AUDIO_STREAM, WEB_POST_KIND_RADIO_POWER, WEB_POST_KIND_RX_PLAYOUT,
-    WEB_POST_KIND_SIDETONE_SOURCES
+    WEB_POST_KIND_SIDETONE_SOURCES, WEB_POST_KIND_DDNS_SLOT
 };
 
 struct web_post {

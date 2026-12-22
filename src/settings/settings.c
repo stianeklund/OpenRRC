@@ -366,6 +366,27 @@ static bool parse_strict_hex(const char *text, uint32_t *out)
     return n > 0;
 }
 
+/* A UUID (8-4-4-4-12 characters with hyphens, the form of a DuckDNS token) without its hyphens: 32 characters. */
+static bool uuid_without_hyphens(const char *text, char out[33])
+{
+    size_t n = 0;
+
+    if (strlen(text) != 36) {
+        return false;
+    }
+    for (size_t i = 0; i < 36; ++i) {
+        const bool hyphen = i == 8 || i == 13 || i == 18 || i == 23;
+        if ((text[i] == '-') != hyphen) {
+            return false;
+        }
+        if (!hyphen) {
+            out[n++] = text[i];
+        }
+    }
+    out[n] = '\0';
+    return true;
+}
+
 enum settings_status settings_set_checked(struct settings *s, enum settings_id id, const char *text)
 {
     const struct settings_field *f = settings_field(id);
@@ -375,12 +396,18 @@ enum settings_status settings_set_checked(struct settings *s, enum settings_id i
     }
     switch ((enum settings_kind)f->kind) {
     case SETTING_KIND_STRING:
-    case SETTING_KIND_PASSWORD:
+    case SETTING_KIND_PASSWORD: {
+        /* A DuckDNS token fits the 32-character DDNS password only without its hyphens; the DDNS client puts them back. */
+        char token[33];
+        if (id == SETTING_PASSWD && uuid_without_hyphens(text, token)) {
+            text = token;
+        }
         if (strlen(text) > f->size) {
             return SETTINGS_ERR_LENGTH;
         }
         (void)settings_set_string(s, id, text);
         return SETTINGS_OK;
+    }
     case SETTING_KIND_IPV4: {
         uint8_t ip[4] = {0, 0, 0, 0};
         if (*text != 0 && !parse_strict_ipv4(text, ip)) {

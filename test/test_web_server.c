@@ -684,7 +684,7 @@ static void test_static_answers_need_no_snapshot_slot(void)
     start_get(f, 1, "/exportBin", NULL);   /* both snapshot slots are in use by streams */
     start_get(f, 2, "/robots.txt", NULL);
     CHECK(strstr(answer(f, 2), "200 OK") != NULL);
-    start_get(f, 3, "/main.css?v=20", NULL);    /* streamed (longer than the send buffer), without a slot */
+    start_get(f, 3, "/main.css?v=22", NULL);    /* streamed (longer than the send buffer), without a slot */
     drain(f, 3, 400);
     CHECK(f->closed[3]);
     CHECK(strstr(answer(f, 3), "200 OK") != NULL);
@@ -913,6 +913,107 @@ static struct fake *alloc_pass_fake(uint8_t running)
     f->pass_save_fails = false;
     f->pass_sets = 0;
     return f;
+}
+
+static int slot_current;
+static int fk_slots_get(void *ctx, char hosts[DDNS_SLOTS_COUNT][SETTINGS_DDNS_NAME_MAX + 1])
+{
+    (void)ctx;
+    strcpy(hosts[0], "old.example.com");
+    strcpy(hosts[2], "a<b.example.com");
+    return slot_current;
+}
+
+static enum ddns_slots_status slot_answer;
+static char slot_action;
+static unsigned slot_number;
+static enum ddns_slots_status fk_slots_action(void *ctx, char action, unsigned slot)
+{
+    (void)ctx;
+    slot_action = action;
+    slot_number = slot;
+    return slot_answer;
+}
+
+static void fk_dyndns_status(void *ctx, char *out, size_t cap)
+{
+    (void)ctx;
+    (void)snprintf(out, cap, "OK: old.example.com is at 192.0.2.1.");
+}
+
+static struct fake *alloc_slots_fake(bool panel)
+{
+    struct fake *f = alloc_fake(8192);
+    f->settings.raw[settings_off_device_type] = panel ? 1 : 0;
+    f->web.env.ddns_slots_get = fk_slots_get;
+    f->web.env.ddns_slots_action = fk_slots_action;
+    f->web.env.dyndns_status = fk_dyndns_status;
+    slot_answer = DDNS_SLOTS_OK;
+    slot_current = 0;
+    slot_action = 0;
+    return f;
+}
+
+static void test_ddns_slots_page_and_post(void)
+{
+    static const char ACTION[] = "X-OpenRRC-Action: ddns-slot\r\n";
+    struct fake *f = alloc_slots_fake(false);
+    settings_set_string(&f->settings, SETTING_HOST_NAME_OWN, "old.example.com");
+    slot_current = -1;                                    /* changed since it was stored */
+    get(f, 0, "/settings.htm?P4", NULL);
+    CHECK(strstr(answer(f, 0), "<select id=\"ds\" autocomplete=\"off\"><option value=\"\">old.example.com</option>"
+                               "<option value=\"u0\">old.example.com (saved copy)</option>") != NULL);
+    CHECK(strstr(answer(f, 0), "<td>Status</td><td class=\"ok\">OK: old.example.com is at 192.0.2.1.</td>") != NULL);
+    CHECK(strstr(answer(f, 0), "<option value=\"n0\">Add new setup...</option></select> <button type=\"button\" class=\"b3\" id=\"dd\">") != NULL);
+    free(f);
+
+    f = alloc_slots_fake(false);
+    get(f, 0, "/settings.htm?P4", NULL);
+    const char *page = answer(f, 0);
+    CHECK(strstr(page, "<option value=\"u0\" selected>old.example.com</option><option value=\"u2\">a&#60;b.example.com</option>") != NULL);
+    CHECK(strstr(page, "id=\"dd\"") == NULL);            /* the live host name is empty: nothing to add to or delete */
+    CHECK(strstr(page, "Changes are waiting") == NULL);
+    get(f, 1, "/settings.htm?P3", NULL);
+    CHECK(strstr(answer(f, 1), "DDNS setup") == NULL);
+    free(f);
+
+    f = alloc_slots_fake(false);
+    post_form(f, 0, "/ddns-slot", "slot=u2", NULL);
+    CHECK(strstr(answer(f, 0), "403 Forbidden") != NULL);
+    post_form(f, 1, "/ddns-slot", "slot=u3", ACTION);
+    CHECK(strstr(answer(f, 1), "400 Bad Request") != NULL);
+    post_form(f, 2, "/ddns-slot", "slot=x0", ACTION);
+    CHECK(strstr(answer(f, 2), "400 Bad Request") != NULL);
+    CHECK_EQ_INT(0, slot_action);
+    free(f);
+
+    f = alloc_slots_fake(false);
+    post_form(f, 0, "/ddns-slot", "slot=k0", ACTION);
+    CHECK(strstr(answer(f, 0), "400 Bad Request") != NULL);
+    slot_answer = DDNS_SLOTS_FULL;
+    post_form(f, 1, "/ddns-slot", "slot=u2", ACTION);
+    CHECK(strstr(answer(f, 1), "409 ") != NULL);
+    CHECK(!f->web.settings_dirty);
+    slot_answer = DDNS_SLOTS_OK;
+    post_form(f, 2, "/ddns-slot", "slot=u2", ACTION);
+    CHECK(strstr(answer(f, 2), "200 Saved") != NULL);
+    CHECK_EQ_INT('u', slot_action);
+    CHECK_EQ_INT(2, (int)slot_number);
+    CHECK(f->web.settings_dirty);                         /* Apply changes saves the switch */
+    free(f);
+
+    f = alloc_slots_fake(true);                           /* a control unit has no DDNS client */
+    post_form(f, 0, "/ddns-slot", "slot=u2", ACTION);
+    CHECK(strstr(answer(f, 0), "503") != NULL);
+    free(f);
+
+    f = alloc_slots_fake(false);
+    settings_set_string(&f->settings, SETTING_WEBUSR1, "admin");
+    settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
+    post_form(f, 0, "/ddns-slot", "slot=u2", ACTION);
+    CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
+    CHECK_EQ_INT(0, slot_action);
+    free(f);
 }
 
 /* OpenRRC option "audio stream": an ON/OFF button in a form of its own on the Audio page (P3), after the settings form, shown
@@ -1644,6 +1745,7 @@ int main(void)
     RUN(test_twin_cat_post);
     RUN(test_audio_stream_on_audio_page);
     RUN(test_audio_stream_post);
+    RUN(test_ddns_slots_page_and_post);
     RUN(test_leave_radio_on_page);
     RUN(test_leave_radio_on_post);
     RUN(test_rx_playout_on_audio_page);

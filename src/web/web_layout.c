@@ -55,7 +55,7 @@ static const struct web_section SECTIONS[] = {
     PLAIN(AUDIO_TONES, WEB_PAGE_AUDIO, "Tones"),
     PLAIN(AUDIO_RTP, WEB_PAGE_AUDIO, "Transport tuning"),
     SECTION(DDNS_SERVICE, WEB_PAGE_DDNS, "Service", true, false, WEB_NOTE_DDNS_SERVICE),
-    SECTION(DDNS_ACCOUNT, WEB_PAGE_DDNS, "Account", false, false, WEB_NOTE_DDNS_ACCOUNT),
+    SECTION(DDNS_ACCOUNT, WEB_PAGE_DDNS, "Host name and login", false, false, WEB_NOTE_DDNS_ACCOUNT),
     PLAIN(KEY_KEYING, WEB_PAGE_KEYER, "Keying"),
     PLAIN(KEY_SIDETONE, WEB_PAGE_KEYER, "Sidetone"),
     PLAIN(KEY_PTT, WEB_PAGE_KEYER, "Keyer PTT"),

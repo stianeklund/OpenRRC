@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "tcp_client.h"
 #include "util/fmt.h"
+#include "util/text_find.h"
 
 #include <stdarg.h>
 #include <string.h>
@@ -135,6 +136,33 @@ void tcp_client_on_err(struct tcp_client *c, int err)
     c->pcb = -1;
 }
 
+/* The buffer is full: drops the header lines after the status line to make room for the body. While the header is still coming in,
+ * the line being received stays; an overlong one keeps its last two characters only (its CR can be one of them).
+ * false: nothing left to drop, the reply is cut here. */
+static bool drop_header_lines(struct tcp_client *c)
+{
+    char *line = text_find(c->recv_buf, "\r\n");
+    const char *tail = text_find(c->recv_buf, "\r\n\r\n");
+
+    if (line == NULL)
+        return false;
+    line += 2;
+    if (tail != NULL) {
+        tail += 2;   /* the empty line and the body */
+    } else {
+        tail = c->recv_buf + c->recv_len;
+        for (unsigned n = 0; n < 2 && tail > line && tail[-1] != '\n'; ++n)
+            --tail;
+    }
+    if (tail == line)
+        return false;
+    const size_t keep = (size_t)(c->recv_buf + c->recv_len - tail);
+    memmove(line, tail, keep);
+    c->recv_len = (size_t)(line - c->recv_buf) + keep;
+    c->recv_buf[c->recv_len] = '\0';
+    return true;
+}
+
 void tcp_client_on_recv(struct tcp_client *c, const uint8_t *data, size_t len, int err)
 {
     print_text(c, 3, "dyndns: data received\n");
@@ -147,7 +175,12 @@ void tcp_client_on_recv(struct tcp_client *c, const uint8_t *data, size_t len, i
         return;
     }
     /* A reply can arrive in several buffers: the parts of one connection are joined, so its start is not lost. */
-    for (size_t i = 0; i < len && c->recv_len < TCP_CLIENT_RECV_MAX; ++i) {
+    for (size_t i = 0; i < len; ++i) {
+        if (c->recv_len == TCP_CLIENT_RECV_MAX) {
+            c->recv_buf[c->recv_len] = '\0';
+            if (!drop_header_lines(c))
+                break;
+        }
         c->recv_buf[c->recv_len++] = (char)data[i];
         print_text(c, 4, "%c", (char)data[i]);
     }

@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { TCP_CLIENT_RECV_MAX = 0x1ff }; /* 511 bytes + NUL */
+enum { TCP_CLIENT_RECV_MAX = 0x1ff }; /* 511 bytes + NUL; header lines that do not fit are dropped */
 
 struct tcp_client_hal {
     void *ctx;

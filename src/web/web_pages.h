@@ -18,6 +18,7 @@
 #include "web/html_sink.h"
 #include "web/http_server.h"
 #include "web/status_page.h"
+#include "settings/ddns_slots.h"
 #include "settings/settings.h"
 
 enum {
@@ -50,6 +51,8 @@ enum { WEB_ST_KEY_INPUT = 1, WEB_ST_PADDLE = 2, WEB_ST_WINKEYER = 4, WEB_SIDETON
  * (web_snapshot_link_strings repairs the pointers after a copy). The system-info strings are not copied:
  * web_env.system_info hands out text that stays valid while a page is served (web_server.h). */
 /* OpenRRC option "leave radio on"; NONE: not offered (control unit, or a program mode without it). */
+/* web_snapshot.ddns_slot_current: the live DDNS account is in no slot; the page does not offer the slots. */
+enum { WEB_DDNS_SLOT_NONE = -1, WEB_DDNS_SLOTS_NOT_OFFERED = -2 };
 enum web_leave_radio_on { WEB_LEAVE_RADIO_ON_NONE = 0, WEB_LEAVE_RADIO_ON_OFF, WEB_LEAVE_RADIO_ON_ON };
 
 struct web_snapshot {
@@ -66,6 +69,9 @@ struct web_snapshot {
     uint8_t rx_playout;              /* OpenRRC receive playout options, WEB_RX_* bits; WEB_RX_PLAYOUT_NONE: not offered */
     uint8_t sidetone_sources;        /* OpenRRC local sidetone sources, WEB_ST_* bits; WEB_SIDETONE_SOURCES_NONE: not offered */
 
+    int8_t ddns_slot_current;        /* slot that equals the live DDNS account, or WEB_DDNS_SLOT_NONE / WEB_DDNS_SLOTS_NOT_OFFERED */
+    char ddns_slots[DDNS_SLOTS_COUNT][SETTINGS_DDNS_NAME_MAX + 1];   /* host names of the saved DDNS accounts; "" = free */
+
     struct status_page_input status;
     char status_dns[64], status_profile[32], status_external_ip[48], status_nat[32], status_quality[24], status_agent[48];
     struct system_info_data info;
@@ -78,7 +84,7 @@ struct web_snapshot {
     uint8_t profile_selected;        /* 0 = Default */
     bool profile_exists_any;         /* a profile slot is in use */
 
-    char message[WEB_MESSAGE_MAX];   /* text of the answer pages (import result, DDNS message, ...) */
+    char message[WEB_MESSAGE_MAX];   /* text of the answer pages (import result, DDNS message, ...); on a settings page the DDNS status line */
 };
 
 /* Points the string members of `snap->status` and `snap->info` at the snapshot's own arrays. */

@@ -23,7 +23,7 @@
 #include "settings/settings_store.h"
 
 enum {
-    OPENRRC_OPTIONS_FLASH_ADDR = 0x118000,   /* first sector of the unused gap 0x118000-0x15ffff */
+    OPENRRC_OPTIONS_FLASH_ADDR = 0x118000,   /* first sector of the unused gap 0x118000-0x15ffff; settings/ddns_slots.h has the next two */
     OPENRRC_OPTIONS_VERSION = 7,
     OPENRRC_OPTIONS_HEADER = 6,              /* magic, version, payload length */
     OPENRRC_OPTIONS_PAYLOAD = 7,             /* payload bytes this version writes */

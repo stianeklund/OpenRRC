@@ -99,6 +99,32 @@ static void test_recv_joins_the_parts_of_one_connection(void)
     CHECK(!tcp_client_recv_complete(&c));
 }
 
+/* A reply longer than the buffer, in segments of every size: header lines go, the status line and the body stay. */
+static void test_long_headers_keep_the_body(void)
+{
+    static char reply[1600];
+    struct fake f = {0};
+    struct tcp_client_hal hal = make_hal(&f);
+    struct tcp_client c;
+
+    for (int cookie = 380; cookie < 1200; cookie += 1) {
+        for (int step = 1; step < 700; step = step * 3 + 1) {
+            const int n = sprintf(reply, "HTTP/1.1 200 OK\r\nDate: today\r\nSet-Cookie: %0*d\r\nServer: x\r\n\r\ngood 203.0.113.9", cookie, 0);
+            tcp_client_init(&c, &hal);
+            c.pcb = 1;
+            for (int i = 0; i < n; i += step)
+                tcp_client_on_recv(&c, (const uint8_t *)reply + i, (size_t)(n - i < step ? n - i : step), 0);
+            const char *got = tcp_client_reply(&c);
+            const char *body = strstr(got, "\r\n\r\n");
+            if (strncmp(got, "HTTP/1.1 200 OK\r\n", 17) != 0 || body == NULL || strcmp(body + 4, "good 203.0.113.9") != 0) {
+                CHECK_EQ_STR("good 203.0.113.9", got);
+                return;
+            }
+        }
+    }
+    CHECK(true);
+}
+
 static void test_connect_failure_closes_pcb(void)
 {
     struct fake f = {0};
@@ -130,6 +156,7 @@ int main(void)
     RUN(test_connect_and_sent_completion);
     RUN(test_write_leaves_the_flags_alone);
     RUN(test_recv_joins_the_parts_of_one_connection);
+    RUN(test_long_headers_keep_the_body);
     RUN(test_connect_failure_closes_pcb);
     RUN(test_err_callback_marks_closed);
     return test_report("tcp_client");
