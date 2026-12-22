@@ -27,7 +27,7 @@ enum {
     WEB_JOBS = HTTP_MAX_CONNECTIONS,   /* streamed answers: one per connection */
     WEB_SNAPSHOTS_MAX = 4,             /* most snapshot slots a platform can hand over */
     WEB_QUERY_MAX = 64,
-    WEB_ROUTE_COUNT = 28,
+    WEB_ROUTE_COUNT = 29,
     WEB_POST_ROUTE_COUNT = 12
 };
 
@@ -37,7 +37,7 @@ enum web_route {
     WEB_ROUTE_SETTINGS, WEB_ROUTE_BOOT, WEB_ROUTE_HELP_SETTINGS, WEB_ROUTE_EMPTY, WEB_ROUTE_STATUS,
     WEB_ROUTE_WIFISCAN, WEB_ROUTE_RESTART, WEB_ROUTE_APPLY, WEB_ROUTE_FAVICON, WEB_ROUTE_EXPORT_HTML,
     WEB_ROUTE_DYNDNS, WEB_ROUTE_EXPORT_BIN, WEB_ROUTE_IMPORT_FORM, WEB_ROUTE_PROFILES,
-    WEB_ROUTE_HELP_EXPORT, WEB_ROUTE_DEVICE_ROLE, WEB_ROUTE_HELP_PROFILE, WEB_ROUTE_TWIN_CAT,
+    WEB_ROUTE_HELP_EXPORT, WEB_ROUTE_DEVICE_ROLE, WEB_ROUTE_HELP_PROFILE, WEB_ROUTE_TWIN_CAT, WEB_ROUTE_EXPORT_FULL,
     /* answers produced by POST handlers and actions */
     WEB_ROUTE_MESSAGE, WEB_ROUTE_REDIRECT, WEB_ROUTE_APPLY_PROMPT, WEB_ROUTE_RESTART_PROMPT
 };
@@ -105,6 +105,11 @@ struct web_env {
      * 'd' deletes the live account and its slot. Both NULL: the page does not show them. */
     int (*ddns_slots_get)(void *ctx, char hosts[DDNS_SLOTS_COUNT][SETTINGS_DDNS_NAME_MAX + 1]);
     enum ddns_slots_status (*ddns_slots_action)(void *ctx, char action, unsigned slot);
+    /* OpenRRC part of a full backup (settings/openrrc_backup.h). get: builds it (at most OPENRRC_BACKUP_MAX bytes); returns the
+     * length, 0 when it cannot be read. restore: applies it at once and saves it; false when a save failed. NULL: the full
+     * backup answers an error, and an import leaves the part of the file alone. */
+    size_t (*backup_get)(void *ctx, uint8_t *out, size_t cap);
+    bool (*backup_restore)(void *ctx, const struct openrrc_backup *b);
 };
 
 struct web_request {

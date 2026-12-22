@@ -35,12 +35,20 @@ static void clear(struct ddns_slots *d)
     memcpy(d->rec, k_head, sizeof k_head);
 }
 
-static bool valid(const struct ddns_slots *d)
-{
-    enum { BODY = DDNS_SLOTS_RECORD - 2 };
+enum { BODY = DDNS_SLOTS_RECORD - 2 };
 
-    return memcmp(d->rec, k_head, sizeof k_head) == 0 &&
-           crc16_xmodem(d->rec, BODY) == (uint16_t)(d->rec[BODY] | (d->rec[BODY + 1] << 8));
+void ddns_slots_seal(uint8_t *rec)
+{
+    const uint16_t crc = crc16_xmodem(rec, BODY);
+
+    rec[BODY] = (uint8_t)(crc & 0xffu);
+    rec[BODY + 1] = (uint8_t)(crc >> 8);
+}
+
+bool ddns_slots_check(const uint8_t *rec, size_t len)
+{
+    return len == DDNS_SLOTS_RECORD && memcmp(rec, k_head, sizeof k_head) == 0 &&
+           crc16_xmodem(rec, BODY) == (uint16_t)(rec[BODY] | (rec[BODY + 1] << 8));
 }
 
 bool ddns_slots_load(struct ddns_slots *d, const struct settings_flash_hal *flash)
@@ -50,7 +58,7 @@ bool ddns_slots_load(struct ddns_slots *d, const struct settings_flash_hal *flas
             clear(d);
             return false;
         }
-        if (valid(d))
+        if (ddns_slots_check(d->rec, sizeof d->rec))
             return true;
     }
     clear(d);
@@ -60,12 +68,9 @@ bool ddns_slots_load(struct ddns_slots *d, const struct settings_flash_hal *flas
 /* One copy at a time: a power loss leaves the other one whole. */
 static bool store(struct ddns_slots *d, const struct settings_flash_hal *flash)
 {
-    enum { BODY = DDNS_SLOTS_RECORD - 2 };
-    const uint16_t crc = crc16_xmodem(d->rec, BODY);
     bool ok = true;
 
-    d->rec[BODY] = (uint8_t)(crc & 0xffu);
-    d->rec[BODY + 1] = (uint8_t)(crc >> 8);
+    ddns_slots_seal(d->rec);
     if (flash->set_write_protect != NULL)
         flash->set_write_protect(flash->ctx, false);
     for (unsigned i = 0; ok && i < 2; ++i) {
@@ -216,6 +221,18 @@ enum ddns_slots_status ddns_slots_remove(const struct settings_flash_hal *flash,
     }
     empty_live(live);
     return DDNS_SLOTS_OK;
+}
+
+bool ddns_slots_restore(const struct settings_flash_hal *flash, const uint8_t *rec)
+{
+    struct ddns_slots d;
+
+    memcpy(d.rec, rec, sizeof d.rec);
+    /* the file comes from outside: every text ends inside its field */
+    for (unsigned i = 0; i < DDNS_SLOTS_COUNT; ++i)
+        for (unsigned at = SLOT_SERVER; at < SLOT_PROVIDER; at += TEXT_SIZE)
+            slot_at(&d, i)[at + TEXT_SIZE - 1] = 0;
+    return store(&d, flash);
 }
 
 bool ddns_slots_erase(const struct settings_flash_hal *flash)

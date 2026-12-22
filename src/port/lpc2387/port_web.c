@@ -13,6 +13,7 @@
 #include "port/lpc2387/port_staging.h"
 #include "port/lpc2387/port_system.h"
 #include "settings/ddns_slots.h"
+#include "settings/openrrc_backup.h"
 #include "settings/settings_spi_flash.h"
 #include "system/firmware_image.h"
 #include "util/firmware_version.h"
@@ -424,6 +425,43 @@ static enum ddns_slots_status ddns_slots_action(void *ctx, char action, unsigned
                            : ddns_slots_remove(&flash, &app->settings);
 }
 
+/* The OpenRRC part of a full backup. A control unit has no DDNS setups. */
+static size_t backup_get(void *ctx, uint8_t *out, size_t cap)
+{
+    struct app *app = self(ctx)->app;
+    struct settings_flash_hal flash;
+    struct ddns_slots d;
+
+    if (is_panel(app))
+        return openrrc_backup_build(out, cap, &app->options, NULL);
+    settings_spi_flash_hal(&flash, &app->flash);
+    return ddns_slots_load(&d, &flash) ? openrrc_backup_build(out, cap, &app->options, &d) : 0;
+}
+
+/* The options take effect at once, as on their own web pages. */
+static bool backup_restore(void *ctx, const struct openrrc_backup *b)
+{
+    struct app *app = self(ctx)->app;
+    bool ok = !app->flash.read_only;
+
+    if (b->has_options) {
+        const struct openrrc_options *o = &b->options;
+        app_ts590_pass_set(app, o->ts590_pass);
+        app_audio_off_set(app, o->audio_off);
+        app_leave_radio_on_set(app, o->leave_radio_on);
+        app_sidetone_sources_set(app, o->sidetone_sources);
+        app_rx_playout_set(app, (uint8_t)((o->smooth_playout ? APP_RX_SMOOTH : 0) | (o->concealment ? APP_RX_CONCEAL : 0) |
+                                          (o->adaptive_delay ? APP_RX_ADAPT : 0)));
+        ok = ok && app_options_save(app);
+    }
+    if (b->slots != NULL && !is_panel(app) && !app->flash.read_only) {
+        struct settings_flash_hal flash;
+        settings_spi_flash_hal(&flash, &app->flash);
+        ok = ddns_slots_restore(&flash, b->slots) && ok;
+    }
+    return ok;
+}
+
 static void import_common_checkpoint(void *ctx, const struct settings *s)
 {
     (void)settings_platform_store_save_common(ctx, s);
@@ -492,4 +530,6 @@ void port_web_env_fill(struct web_env *env, struct port_web_ctx *ctx)
     env->sidetone_sources_set = sidetone_sources_set;
     env->ddns_slots_get = ddns_slots_get;
     env->ddns_slots_action = ddns_slots_action;
+    env->backup_get = backup_get;
+    env->backup_restore = backup_restore;
 }

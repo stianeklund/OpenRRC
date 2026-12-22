@@ -96,6 +96,7 @@ src/settings/settings_spi_flash.c
 src/settings/settings_platform_store.c
 src/settings/openrrc_options.c
 src/settings/ddns_slots.c
+src/settings/openrrc_backup.c
 src/app/app_main.c
 src/app/app_serial.c
 src/app/app_keyer.c

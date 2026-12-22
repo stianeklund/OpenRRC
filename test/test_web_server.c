@@ -47,6 +47,9 @@ struct fake {
     uint8_t st_bits;               /* local sidetone sources, WEB_ST_* */
     bool st_save_fails;
     int st_sets;
+    struct openrrc_options options;   /* the OpenRRC part of a full backup */
+    int restores;
+    bool backup_fails, restored_slots;
 };
 
 static int fk_write(void *ctx, int pcb, const uint8_t *data, size_t len)
@@ -144,6 +147,23 @@ static size_t fk_dyndns(void *ctx, char *out, size_t cap)
     return (size_t)snprintf(out, cap, "last reply: good 1.2.3.4");
 }
 
+static size_t fk_backup_get(void *ctx, uint8_t *out, size_t cap)
+{
+    static const struct ddns_slots none = {{'O', 'D', 'N', 'S', DDNS_SLOTS_VERSION, DDNS_SLOTS_COUNT}};
+    const struct fake *f = ctx;
+    return f->backup_fails ? 0 : openrrc_backup_build(out, cap, &f->options, &none);
+}
+static bool fk_backup_restore(void *ctx, const struct openrrc_backup *b)
+{
+    struct fake *f = ctx;
+    if (f->backup_fails)
+        return false;
+    ++f->restores;
+    f->options = b->options;
+    f->restored_slots = b->slots != NULL;
+    return true;
+}
+
 static void setup(struct fake *f, size_t sndbuf)
 {
     memset(f, 0, sizeof *f);
@@ -188,6 +208,9 @@ static void setup(struct fake *f, size_t sndbuf)
     env.save_settings = fk_save;
     env.restart = fk_restart;
     env.clear_message_log = fk_clear;
+    openrrc_options_defaults(&f->options);
+    env.backup_get = fk_backup_get;
+    env.backup_restore = fk_backup_restore;
     CHECK(web_server_init(&f->web, &hal, &env));
 }
 
@@ -284,10 +307,10 @@ static void test_route_table_matches_reference(void)
     }
     /* OpenRRC rows after the v2.95 table */
     CHECK(j < f->web.http.get_table_len);
-    if (j < f->web.http.get_table_len) {
-        CHECK_EQ_STR("/twin-cat.htm", f->web.http.get_table[j].path);
+    static const char *const own[] = {"/twin-cat.htm", "/exportFull"};
+    for (size_t i = 0; i < sizeof own / sizeof own[0] && j < f->web.http.get_table_len; ++i, ++j) {
+        CHECK_EQ_STR(own[i], f->web.http.get_table[j].path);
         CHECK(f->web.http.get_table[j].locked);
-        ++j;
     }
     CHECK_EQ_INT((int)f->web.http.get_table_len, (int)j);
     free(f);
@@ -1588,6 +1611,97 @@ static void test_import_valid_file_replaces_settings_and_saves_with_backup(void)
     free(f);
 }
 
+/* POST of `file` with the checkbox of the form in front of it, as a browser sends it. */
+static size_t multipart_ticked(uint8_t *out, const uint8_t *file, size_t file_len)
+{
+    static const char box[] = "--BB\r\nContent-Disposition: form-data; name=\"OPENRRC\"\r\n\r\n1\r\n";
+    size_t n = multipart(out, file, file_len, "BB");
+    uint8_t *body = (uint8_t *)strstr((char *)out, "\r\n\r\n") + 4;
+    memmove(body + sizeof box - 1, body, n - (size_t)(body - out));
+    memcpy(body, box, sizeof box - 1);
+    return n + sizeof box - 1;
+}
+
+/* What /exportFull sends goes back in through /importSettings, with and without the checkbox. */
+static void test_full_backup_round_trip(void)
+{
+    static uint8_t file[SETTINGS_FILE_SIZE + OPENRRC_BACKUP_MAX], req[4096];
+    struct fake *f = alloc_fake(300);
+    size_t len;
+
+    f->build = "0a7d731";
+    f->options.leave_radio_on = true;
+    f->options.ts590_pass = 3;
+    settings_set_string(&f->settings, SETTING_UNIT_ID, "Backed up");
+    settings_seal(&f->settings, true);
+    start_get(f, 0, "/exportFull", NULL);
+    drain(f, 0, 400);
+    CHECK(f->closed[0]);
+    CHECK(strstr(answer(f, 0), "filename=OpenRRC-backup-2.95-0a7d731.bin\r\n") != NULL);
+    const uint8_t *body = body_after_head(f, 0, &len);
+    CHECK_EQ_INT(strtoul(strstr(answer(f, 0), "Content-Length: ") + 16, NULL, 10), len);
+    CHECK(len > SETTINGS_FILE_SIZE && len <= sizeof file);
+    memcpy(file, body, len);
+    free(f);
+
+    for (int ticked = 0; ticked < 2; ++ticked) {
+        f = alloc_fake(4096);
+        const size_t n = ticked ? multipart_ticked(req, file, len) : multipart(req, file, len, "BB");
+        feed(f, web_server_accept(&f->web, 0), req, n);
+        CHECK_EQ_STR("Backed up", settings_get_string(&f->settings, SETTING_UNIT_ID));
+        CHECK_EQ_INT(1, f->saves_with_backup);
+        CHECK_EQ_INT(ticked, f->restores);
+        CHECK(f->options.leave_radio_on == (ticked == 1) && f->restored_slots == (ticked == 1));
+        CHECK_EQ_INT(ticked ? 3 : 0, f->options.ts590_pass);
+        CHECK(strstr(answer(f, 0), ticked ? "setups are restored." : "in the file were not restored.") != NULL);
+        CHECK(f->web.post.kind == WEB_POST_NONE);
+        free(f);
+    }
+
+    f = alloc_fake(4096);                              /* a plain file with the box ticked, its default */
+    feed(f, web_server_accept(&f->web, 0), req, multipart_ticked(req, file, SETTINGS_FILE_SIZE));
+    CHECK_EQ_STR("Backed up", settings_get_string(&f->settings, SETTING_UNIT_ID));
+    CHECK_EQ_INT(0, f->restores);
+    CHECK(strstr(answer(f, 0), "those of the unit are unchanged.") != NULL);
+    free(f);
+
+    f = alloc_fake(4096);                              /* the settings go in, the rest cannot be saved: say so */
+    f->backup_fails = true;
+    feed(f, web_server_accept(&f->web, 0), req, multipart_ticked(req, file, len));
+    CHECK(strstr(answer(f, 0), "Error: the OpenRRC options") != NULL);
+    free(f);
+
+    f = alloc_fake(4096);                              /* the settings cannot be saved: nothing is restored */
+    f->save_fail = 1;
+    feed(f, web_server_accept(&f->web, 0), req, multipart_ticked(req, file, len));
+    CHECK_EQ_INT(0, f->restores);
+    CHECK(strstr(answer(f, 0), "Saving the settings failed.") != NULL);
+    free(f);
+
+    f = alloc_fake(4096);                              /* a damaged part: not even the settings go in */
+    const struct settings before = f->settings;
+    file[len - 20] ^= 1;
+    feed(f, web_server_accept(&f->web, 0), req, multipart_ticked(req, file, len));
+    CHECK(strstr(answer(f, 0), "is damaged. Nothing was imported.") != NULL);
+    CHECK_EQ_INT(0, f->saves + f->restores);
+    CHECK(memcmp(before.raw, f->settings.raw, sizeof before.raw) == 0);
+    free(f);
+
+    f = alloc_fake(4096);                              /* no half backup when the OpenRRC part cannot be read */
+    f->backup_fails = true;
+    start_get(f, 0, "/exportFull", NULL);
+    drain(f, 0, 400);
+    CHECK(strstr(answer(f, 0), "500 Internal Server Error") != NULL);
+    free(f);
+
+    f = alloc_fake(4096);                              /* it holds passwords: behind the login */
+    settings_set_string(&f->settings, SETTING_WEBUSR1, "admin");
+    settings_set_string(&f->settings, SETTING_WEBPWD1, "secret");
+    start_get(f, 0, "/exportFull", NULL);
+    CHECK(strstr(answer(f, 0), "401 Authorization Required") != NULL);
+    free(f);
+}
+
 /* No answer slot, or a failed save: the running settings stay as they were. */
 static void test_import_that_cannot_finish_changes_nothing(void)
 {
@@ -1797,6 +1911,7 @@ int main(void)
     RUN(test_import_valid_file_replaces_settings_and_saves_with_backup);
     RUN(test_import_bad_file_reports_firmware_text_and_changes_nothing);
     RUN(test_import_that_cannot_finish_changes_nothing);
+    RUN(test_full_backup_round_trip);
     RUN(test_requests_from_another_site_do_not_act);
     RUN(test_import_too_small_and_split_across_packets);
     RUN(test_import_needs_the_login);

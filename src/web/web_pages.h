@@ -19,6 +19,7 @@
 #include "web/http_server.h"
 #include "web/status_page.h"
 #include "settings/ddns_slots.h"
+#include "settings/openrrc_backup.h"
 #include "settings/settings.h"
 
 enum {
@@ -80,11 +81,17 @@ struct web_snapshot {
     size_t wifi_count;
     const struct web_wifi_network *wifi;   /* wifi_count entries; the owner (web_env.wifi_storage) outlives the page */
 
-    struct web_profile_entry profiles[WEB_PROFILE_COUNT];
-    uint8_t profile_selected;        /* 0 = Default */
-    bool profile_exists_any;         /* a profile slot is in use */
+    size_t backup_len;               /* bytes in `backup`; 0 except in the answer of /exportFull */
+    union {                          /* a full backup prints no profiles and no message: no RAM of its own */
+        struct {
+            struct web_profile_entry profiles[WEB_PROFILE_COUNT];
+            uint8_t profile_selected;        /* 0 = Default */
+            bool profile_exists_any;         /* a profile slot is in use */
 
-    char message[WEB_MESSAGE_MAX];   /* text of the answer pages (import result, DDNS message, ...); on a settings page the DDNS status line */
+            char message[WEB_MESSAGE_MAX];   /* text of the answer pages (import result, DDNS message, ...); on a settings page the DDNS status line */
+        };
+        uint8_t backup[OPENRRC_BACKUP_MAX];  /* the OpenRRC part of a full backup */
+    };
 };
 
 /* Points the string members of `snap->status` and `snap->info` at the snapshot's own arrays. */

@@ -273,6 +273,55 @@ static void test_save_seals_and_restart_reaches_the_platform(void)
     free(r);
 }
 
+/* Back up options and DDNS setups, change them, restore: all is as before, in RAM and in flash. */
+static void test_backup_and_restore_of_the_openrrc_part(void)
+{
+    static uint8_t file[SETTINGS_FILE_SIZE + OPENRRC_BACKUP_MAX];
+    struct rig *r = make_rig();
+    struct app *a = &r->app;
+    struct web_env env;
+    struct openrrc_backup b;
+    struct openrrc_options stored;
+    char hosts[DDNS_SLOTS_COUNT][SETTINGS_DDNS_NAME_MAX + 1];
+
+    chip_reset();
+    spi_flash_construct(&a->flash, &chip_hal);
+    port_web_env_fill(&env, &r->ctx);
+    settings_set_string(&a->settings, SETTING_HOST_NAME_OWN, "one.duckdns.org");
+    CHECK_EQ_INT(DDNS_SLOTS_OK, env.ddns_slots_action(env.ctx, 'n', 0));
+    settings_set_string(&a->settings, SETTING_HOST_NAME_OWN, "two.example.org");
+    CHECK_EQ_INT(DDNS_SLOTS_OK, env.ddns_slots_action(env.ctx, 'n', 0));
+    CHECK(env.leave_radio_on_set(env.ctx, true) && env.audio_off_set(env.ctx, true) && env.rx_playout_set(env.ctx, WEB_RX_CONCEAL));
+
+    settings_file_build(file, sizeof file, &a->settings);
+    const size_t n = SETTINGS_FILE_SIZE + env.backup_get(env.ctx, &file[SETTINGS_FILE_SIZE], OPENRRC_BACKUP_MAX);
+    CHECK(n > SETTINGS_FILE_SIZE);
+    struct settings_file_input in = {.data = file, .stored = n, .received = (uint32_t)n};
+    CHECK_EQ_INT(OPENRRC_BACKUP_OK, openrrc_backup_split(&in, &b));
+
+    chip_reset();                                        /* another unit, or a factory reset */
+    spi_flash_construct(&a->flash, &chip_hal);
+    env.leave_radio_on_set(env.ctx, false);
+    env.audio_off_set(env.ctx, false);
+    env.rx_playout_set(env.ctx, WEB_RX_SMOOTH);
+    env.ddns_slots_get(env.ctx, hosts);
+    CHECK_EQ_STR("", hosts[0]);
+
+    CHECK(env.backup_restore(env.ctx, &b));
+    env.ddns_slots_get(env.ctx, hosts);
+    CHECK_EQ_STR("one.duckdns.org", hosts[0]);
+    CHECK_EQ_STR("two.example.org", hosts[1]);
+    CHECK_EQ_STR("", hosts[2]);
+    CHECK(a->radio.env.leave_radio_on && a->rtp_env.audio_off);
+    CHECK_EQ_INT(WEB_RX_CONCEAL, env.rx_playout_get(env.ctx));
+    CHECK(app_options_read_stored(a, &stored));
+    CHECK(stored.leave_radio_on && stored.audio_off && stored.concealment && !stored.smooth_playout);
+
+    spi_flash_set_read_only(&a->flash, true);
+    CHECK(!env.backup_restore(env.ctx, &b));
+    free(r);
+}
+
 static void test_system_info_uses_the_lease_when_known(void)
 {
     struct rig *r = make_rig();
@@ -564,6 +613,7 @@ int main(void)
     RUN(test_status_follows_call_state_and_ports);
     RUN(test_save_seals_and_restart_reaches_the_platform);
     RUN(test_system_info_uses_the_lease_when_known);
+    RUN(test_backup_and_restore_of_the_openrrc_part);
     RUN(test_status_reads_counters_pins_ptt_and_nat);
     RUN(test_toggle_sip_asks_the_panel_to_connect);
     RUN(test_dyndns_status_and_code_come_from_the_client);

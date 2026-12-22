@@ -735,8 +735,9 @@ static void test_upload_forms(void)
     const char *boot = strstr(page, "<form method=\"POST\" action=\"/flash\" enctype=\"multipart/form-data\"><input type=\"file\" name=\"BOOTWARE\">");
     CHECK(app != NULL && boot != NULL && app < boot);
     CHECK(strstr(page, "value=\"Upgrade bootloader\" class=\"b3\"") != NULL);   /* destructive: red outline */
-    CHECK(strstr(page, "action=\"/importSettings\" enctype=\"multipart/form-data\"><input type=\"file\" name=\"SETTINGS\">") != NULL);
-    CHECK(strstr(page, "href=\"exportBin\"") != NULL && strstr(page, "href=\"exportHTML\"") != NULL);
+    CHECK(strstr(page, "action=\"/importSettings\" enctype=\"multipart/form-data\"><p><label><input type=\"checkbox\" name=\"OPENRRC\" value=\"1\" checked>") != NULL);
+    CHECK(strstr(page, "</label></p><input type=\"file\" name=\"SETTINGS\">") != NULL);   /* the box comes before the file */
+    CHECK(strstr(page, "href=\"exportFull\"") != NULL && strstr(page, "href=\"exportBin\"") != NULL && strstr(page, "href=\"exportHTML\"") != NULL);
     CHECK(strstr(page, "current profile only") != NULL);
 }
 

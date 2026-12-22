@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Multipart receiver of the settings file upload (POST /importSettings, form field "SETTINGS").
+/* Multipart receiver of the settings file upload (POST /importSettings, form field "SETTINGS",
+ * after the optional OpenRRC checkbox "OPENRRC", which a browser sends only when it is ticked).
  * Same (line, byte) feeding contract as the other POST handlers of http_server.h: header lines go
  * to settings_import_line() until the state becomes SETTINGS_IMPORT_STATE_BYTES, which is HTTP_POST_BODY_STATE, then every byte goes
  * to settings_import_byte().
  *
- * Only the first SETTINGS_FILE_SIZE bytes are kept in RAM; the rest is counted, which is all the
+ * Only the first SETTINGS_FILE_SIZE + OPENRRC_BACKUP_MAX bytes (a full backup) are kept in RAM; the rest is counted, which is all the
  * checks and messages need. */
 #ifndef RRC_NET_SETTINGS_IMPORT_H
 #define RRC_NET_SETTINGS_IMPORT_H
@@ -13,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "settings/openrrc_backup.h"
 #include "settings/settings_file.h"
 
 enum {
@@ -40,7 +42,8 @@ struct settings_import {
     uint8_t window_len;
     uint32_t received;                  /* bytes consumed since the data started, boundary included */
     uint32_t file_length;               /* length of the file proper once `complete` */
-    uint8_t data[SETTINGS_FILE_SIZE];
+    bool with_openrrc;                  /* the form has the OPENRRC checkbox ticked: also restore the OpenRRC part */
+    uint8_t data[SETTINGS_FILE_SIZE + OPENRRC_BACKUP_MAX];
 };
 
 void settings_import_init(struct settings_import *u);

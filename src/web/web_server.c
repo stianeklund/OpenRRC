@@ -42,7 +42,8 @@
     X("/settingsHelp.htm", false, WEB_ROUTE_HELP_EXPORT) \
     X("/device-role.htm", true, WEB_ROUTE_DEVICE_ROLE) \
     X("/profilehlp.htm", false, WEB_ROUTE_HELP_PROFILE) \
-    X("/twin-cat.htm", true, WEB_ROUTE_TWIN_CAT)
+    X("/twin-cat.htm", true, WEB_ROUTE_TWIN_CAT) \
+    X("/exportFull", true, WEB_ROUTE_EXPORT_FULL)
 
 #define AS_GET_ENTRY(path, locked, route) {path, locked},
 #define AS_ROUTE(path, locked, route) route,
@@ -65,6 +66,7 @@ enum {
     NEED_PROFILES = 1u << 3,
     NEED_DYNDNS = 1u << 4,
     NEED_DDNS_SLOTS = 1u << 5,
+    NEED_BACKUP = 1u << 6,
     EXPORT_HEAD_MAX = 384        /* the response head of /exportHTML is at most about 340 bytes */
 };
 
@@ -243,6 +245,9 @@ static struct web_snapshot *take_snapshot(struct web_server *w, const struct htt
         size_t n = w->env.dyndns_message(w->env.ctx, snap->message, sizeof snap->message);
         snap->message[n < sizeof snap->message ? n : sizeof snap->message - 1] = '\0';
     }
+    if ((needs & NEED_BACKUP) && w->env.backup_get != NULL) {   /* shares its bytes with profiles and message */
+        snap->backup_len = w->env.backup_get(w->env.ctx, snap->backup, sizeof snap->backup);
+    }
     web_snapshot_link_strings(snap);
     return snap;
 }
@@ -264,18 +269,22 @@ static void set_message(struct web_snapshot *snap, const char *text, bool escape
 
 /* ---- page generation -------------------------------------------------------------------------------- */
 
-static void generate_export_bin(struct html_sink *out, const struct web_snapshot *snap)
+/* `full`: with the OpenRRC part behind the settings file. */
+static void generate_export_bin(struct html_sink *out, const struct web_snapshot *snap, bool full)
 {
     char head[400];
     uint8_t file[SETTINGS_FILE_SIZE];
-    size_t head_len = settings_export_bin_head(head, sizeof head, &snap->info);
+    size_t head_len = full ? settings_export_full_head(head, sizeof head, &snap->info, snap->backup_len)
+                           : settings_export_bin_head(head, sizeof head, &snap->info);
     size_t file_len = settings_file_build(file, sizeof file, &snap->settings);
-    if (head_len == 0 || file_len != sizeof file) {
+    if (head_len == 0 || file_len != sizeof file || (full && snap->backup_len == 0)) {   /* no half backup */
         out->overflow = true;
         return;
     }
     html_sink_put_bytes(out, head, head_len);
     html_sink_put_bytes(out, file, file_len);
+    if (full)
+        html_sink_put_bytes(out, snap->backup, snap->backup_len);
 }
 
 static void write_export_info(const void *ctx, struct html_sink *out)
@@ -366,7 +375,8 @@ static void generate(struct web_server *w, const struct web_request *rq, const s
     case WEB_ROUTE_STATUS: web_page_status(out, snap); break;
     case WEB_ROUTE_WIFISCAN: web_page_wifiscan(out, snap); break;
     case WEB_ROUTE_EXPORT_HTML: generate_export_html(w, out, snap); break;
-    case WEB_ROUTE_EXPORT_BIN: generate_export_bin(out, snap); break;
+    case WEB_ROUTE_EXPORT_BIN: generate_export_bin(out, snap, false); break;
+    case WEB_ROUTE_EXPORT_FULL: generate_export_bin(out, snap, true); break;
     case WEB_ROUTE_DYNDNS: web_page_dyndns(out, snap); break;
     case WEB_ROUTE_PROFILES: web_page_profiles(out, snap, rq->query); break;
     case WEB_ROUTE_HELP_EXPORT: web_page_help_export(out); break;
@@ -493,6 +503,7 @@ static unsigned route_needs(enum web_route route)
     case WEB_ROUTE_STATUS: return NEED_STATUS;
     case WEB_ROUTE_EXPORT_HTML: return NEED_INFO | NEED_STATUS;
     case WEB_ROUTE_EXPORT_BIN: return NEED_INFO;             /* version and build ID in the file name */
+    case WEB_ROUTE_EXPORT_FULL: return NEED_INFO | NEED_BACKUP;
     case WEB_ROUTE_WIFISCAN: return NEED_WIFI;
     case WEB_ROUTE_PROFILES: return NEED_PROFILES;
     case WEB_ROUTE_DYNDNS: return NEED_DYNDNS;
@@ -750,13 +761,31 @@ static void finish_import(struct web_server *w, struct http_conn *c)
     }
     struct settings_file_input in = settings_import_file(imp);
     struct settings_file_result result;
-    settings_file_import(&in, w->env.settings, &w->env.migrate, &result);
-    post_release(w);
+    struct openrrc_backup extra;
+    const enum openrrc_backup_status part = openrrc_backup_split(&in, &extra);   /* points into the upload */
+    if (part == OPENRRC_BACKUP_DAMAGED || part == OPENRRC_BACKUP_TOO_NEW) {
+        result.status = SETTINGS_FILE_BAD_OPENRRC;
+        copy_text(result.message, sizeof result.message,
+                  part == OPENRRC_BACKUP_DAMAGED ? "The OpenRRC part of the backup is damaged. Nothing was imported.\r\n"
+                                                 : "The backup is from a newer OpenRRC version. Nothing was imported.\r\n");
+    } else {
+        settings_file_import(&in, w->env.settings, &w->env.migrate, &result);
+    }
 
     const bool saved = result.status == SETTINGS_FILE_OK && w->env.save_settings != NULL &&
                        w->env.save_settings(w->env.ctx, true);
     if (result.status == SETTINGS_FILE_OK && !saved)
         *w->env.settings = snap->settings;
+    const char *note = "The file has no OpenRRC options or DDNS setups; those of the unit are unchanged.";
+    if (saved && part == OPENRRC_BACKUP_OK) {
+        if (!imp->with_openrrc)
+            note = "The OpenRRC options and saved DDNS setups in the file were not restored.";
+        else if (w->env.backup_restore != NULL && w->env.backup_restore(w->env.ctx, &extra))
+            note = "The OpenRRC options and saved DDNS setups are restored.";
+        else
+            note = "Error: the OpenRRC options or saved DDNS setups could not be saved.";
+    }
+    post_release(w);
     snapshot_release(w, snap);
     snap = take_snapshot(w, c, NEED_PROFILES);   /* the slot just released */
     if (result.status != SETTINGS_FILE_OK) {
@@ -771,9 +800,8 @@ static void finish_import(struct web_server *w, struct http_conn *c)
             name = snap->profiles[snap->profile_selected - 1].name;
         }
         char text[WEB_MESSAGE_MAX];
-        if (settings_file_success_message(text, sizeof text, name) == 0) {
-            text[0] = '\0';
-        }
+        size_t n = settings_file_success_message(text, sizeof text, name);
+        (void)fmt_snprintf(text + n, sizeof text - n, "<p>%s</p>", note);
         set_message(snap, text, false);
     }
     struct web_request rq;

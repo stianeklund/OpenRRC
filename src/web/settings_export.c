@@ -40,6 +40,12 @@ size_t settings_export_bin_head(char *out, size_t cap, const struct system_info_
     return put_head(out, cap, info, "RRC-1258-settings", ".bin", "application/octet-stream", SETTINGS_FILE_SIZE);
 }
 
+size_t settings_export_full_head(char *out, size_t cap, const struct system_info_data *info, size_t extra_len)
+{
+    return put_head(out, cap, info, "OpenRRC-backup", ".bin", "application/octet-stream",
+                    (unsigned long)(SETTINGS_FILE_SIZE + extra_len));
+}
+
 size_t settings_export_html_head(char *out, size_t cap, const struct system_info_data *info, size_t body_len)
 {
     return put_head(out, cap, info, "RRCsettings", ".html", "application/x-octet-stream", (unsigned long)body_len);

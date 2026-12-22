@@ -55,6 +55,8 @@ int settings_import_line(struct settings_import *u, const char *line)
     case SETTINGS_IMPORT_STATE_DISPOSITION:
         if (text_find(line, "Content-Disposition: form-data; name=\"SETTINGS\"") != NULL) {
             u->state = SETTINGS_IMPORT_STATE_BLANK;
+        } else if (text_find(line, "Content-Disposition: form-data; name=\"OPENRRC\"") != NULL) {
+            u->with_openrrc = true;
         }
         break;
     case SETTINGS_IMPORT_STATE_BLANK:

@@ -560,12 +560,13 @@ void web_page_help_export(struct html_sink *out)
     frame_close(out, &PLAIN);
 }
 
-/* One upload form; the action and field names are those of v2.95 (/flash FIRMWARE|BOOTWARE, /importSettings SETTINGS). */
-static void upload_form(struct html_sink *out, const char *action, const char *field, const char *button, const char *cls)
+/* One upload form, `first` (fixed markup) before its file field; the action and field names are those of v2.95 (/flash FIRMWARE|BOOTWARE, /importSettings SETTINGS). */
+static void upload_form(struct html_sink *out, const char *action, const char *field, const char *button, const char *cls,
+                        const char *first)
 {
-    html_sink_printf(out, "<form method=\"POST\" action=\"%s\" enctype=\"multipart/form-data\">"
+    html_sink_printf(out, "<form method=\"POST\" action=\"%s\" enctype=\"multipart/form-data\">%s"
                           "<input type=\"file\" name=\"%s\"><p><input type=\"submit\" value=\"%s\"%s%s%s></p></form>",
-                     action, field, button, cls[0] != '\0' ? " class=\"" : "", cls, cls[0] != '\0' ? "\"" : "");
+                     action, first, field, button, cls[0] != '\0' ? " class=\"" : "", cls, cls[0] != '\0' ? "\"" : "");
 }
 
 /* Deviation: one Backup & firmware page (settings export and import, application and bootloader upgrade) instead of separate
@@ -575,23 +576,31 @@ void web_page_maintenance(struct html_sink *out)
     frame_open(out, &PLAIN);
     html_sink_put(out, "<main class=\"overview\"><h1>Backup &amp; firmware</h1>"
                        "<h2 class=\"lbl\">Backup &amp; restore</h2>"
-                       "<p class=\"desc\">Export and import cover the current profile only.</p>\n"
+                       "<p class=\"desc\">The settings in a backup are those of the current profile only. The OpenRRC options "
+                       "and saved DDNS setups are shared by all profiles.</p>\n"
                        "<div class=\"panels stack\"><section><h2>Export</h2>"
-                       "<p class=\"sub\">The settings file can be imported again. The HTML report is for reading.</p>"
-                       "<p><a class=\"btn\" href=\"exportBin\">Download settings file</a> "
+                       "<p class=\"sub\">The full backup holds the settings, the OpenRRC options and the saved DDNS setups. Only "
+                       "OpenRRC can import it. The v2.95 file holds the settings alone and also works with the vendor firmware. Both "
+                       "contain your passwords. The HTML report is for reading.</p>"
+                       "<p><a class=\"btn\" href=\"exportFull\">Download full backup</a> "
+                       "<a class=\"btn b2\" href=\"exportBin\">Download v2.95 settings file</a> "
                        "<a class=\"btn b2\" href=\"exportHTML\">Download HTML report</a></p></section>"
-                       "<section><h2>Import</h2><p class=\"sub\">Load a settings file. The unit restarts after the import.</p>");
-    upload_form(out, "/importSettings", "SETTINGS", "Import", "");
+                       "<section><h2>Import</h2><p class=\"sub\">Load either file. Restart the unit after the import to use the "
+                       "settings.</p>");
+    upload_form(out, "/importSettings", "SETTINGS", "Import", "",
+                /* before the file: the upload parser stops at the end of the file */
+                "<p><label><input type=\"checkbox\" name=\"OPENRRC\" value=\"1\" checked> Also restore the OpenRRC options and saved "
+                "DDNS setups (replaces those of the unit, for all profiles)</label></p>");
     html_sink_put(out, "</section></div>\n"
                        "<h2 class=\"lbl\">Firmware</h2>"
                        "<p class=\"desc\">Upgrade from a firmware file. The unit restarts after the upgrade.</p>\n"
                        "<div class=\"panels stack\"><section><h2>Application</h2>"
                        "<p class=\"sub\">OpenRRC or stock RRC firmware image.</p>");
-    upload_form(out, "/flash", "FIRMWARE", "Upgrade application", "");
+    upload_form(out, "/flash", "FIRMWARE", "Upgrade application", "", "");
     html_sink_put(out, "</section><section><h2>Bootloader</h2>"
                        "<p class=\"sub\">No new bootloader is available yet. An interrupted upgrade can leave the unit "
                        "unable to start.</p>");
-    upload_form(out, "/flash", "BOOTWARE", "Upgrade bootloader", "b3");
+    upload_form(out, "/flash", "BOOTWARE", "Upgrade bootloader", "b3", "");
     html_sink_put(out, "</section></div></main>\n");
     frame_close(out, &PLAIN);
 }
@@ -888,7 +897,7 @@ static void put_ddns_slots(struct html_sink *out, const struct web_snapshot *sna
     put_help(out, "Switch between saved setups here, then press Apply changes.",
              "Choosing a setup loads it into the fields below, and the setup you leave is saved on the unit. To try another "
              "provider, choose Add new setup: changing the fields of a setup replaces it. The unit holds up to 3 setups, shared by all "
-             "profiles and not in the settings backup. The control unit must call the host name in use. "
+             "profiles and part of the full backup. The control unit must call the host name in use. "
              "<a href=\"latestDynDNSMsg\">Last DDNS reply</a>");
     html_sink_put(out, "<script>{\n");
     html_sink_put(out, ACTION_JS);

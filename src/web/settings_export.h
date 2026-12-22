@@ -13,7 +13,7 @@
 
 enum { SETTINGS_EXPORT_BUILD_MAX = 40 };   /* a longer build ID is cut in the file names */
 
-/* Deviation: the file names of both downloads carry the firmware version and the build ID of `info`, for example
+/* Deviation: the file names of the downloads carry the firmware version and the build ID of `info`, for example
  * RRC-1258-settings-3.1-0a7d731.bin, so a saved file shows which build wrote it. v2.95 always sends the plain names, which are
  * also used when `info` is NULL or has no build ID. An import does not look at the name. The build ID goes into the header as
  * it is: build.sh allows only letters, digits, '.', '_' and '-' in it. */
@@ -22,6 +22,10 @@ enum { SETTINGS_EXPORT_BUILD_MAX = 40 };   /* a longer build ID is cut in the fi
  * RRC-1258-settings.bin (see above), octet-stream, Content-Length 1281 (CR LF framed). The body is
  * settings_file_build(). Returns the length, 0 when `cap` is too small. */
 size_t settings_export_bin_head(char *out, size_t cap, const struct system_info_data *info);
+
+/* The same for the full backup, /exportFull (OpenRRC addition): the settings file and `extra_len` bytes behind it, named
+ * OpenRRC-backup-3.1-0a7d731.bin. */
+size_t settings_export_full_head(char *out, size_t cap, const struct system_info_data *info, size_t extra_len);
 
 struct settings_export_html {
     const struct settings *settings;

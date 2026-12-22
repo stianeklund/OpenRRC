@@ -68,8 +68,8 @@ theme. The screenshot below shows the System status page with sample data.
 - **Check your bootloader.** OpenRRC targets bootloader **V1.14** and is compatible with **V1.5**. Do not install it on
   other bootloader versions.
 - **Back up your settings.** Open `/exportBin` on the unit's web interface to download the settings file. It covers only the
-  current profile, so repeat this for every profile you use. OpenRRC puts its version and build in the
-  file name. The file contains your passwords, so keep it private.
+  current profile, so repeat this for every profile you use. The file contains
+  your passwords, so keep it private.
 - **Set COM1 mode to `0` (`Inactive`) in every profile.** In any other mode, the bootloader's serial
   console is off and you cannot flash or recover the unit with XMODEM.
 - **Use the read-only image on untested hardware revisions.** The `-ro.img` build (`OpenRRC-<version>-<commit>-ro.img`)
@@ -137,10 +137,15 @@ To go back to the vendor firmware, install its `.img` file the same way, with XM
   RemoteRig, No-IP, Dynu, or DuckDNS and the unit fills in the server details; you add your own login and hostname. For
   DuckDNS, the password is your token. The page also shows whether the last update worked, and if not, why. If the
   provider refuses an update, the unit waits for the check interval before it tries again. You can keep up to three DDNS setups on
-  the unit and switch between them, so you can try another provider without losing the settings that work. A settings
-  backup holds only the setup in use. Account names and
+  the unit and switch between them, so you can try another provider without losing the settings that work. A full
+  backup holds all of them. Account names and
   passwords are never written to the log. Please note that updates are sent over HTTP without encryption, and that we have
   not tested these providers with real accounts.
+- **Full backup.** The **Backup & firmware** page offers two files. The **full backup** holds the settings of the current profile
+  plus the OpenRRC options and the saved DDNS setups; only OpenRRC versions with this feature can import it. The **v2.95 settings
+  file** (`/exportBin`) holds the settings alone and also works with stock firmware. The import takes either file, and a checkbox
+  chooses whether the OpenRRC options and DDNS setups are restored too. They are shared by all profiles, so restoring them
+  replaces them for every profile. Both files contain passwords. File names include the OpenRRC version and build.
 - **Device role page.** Switch a unit between Radio and Control from the web interface without losing your settings. The page
   is under **Maintenance** and requires the main administrator login and JavaScript. It replaces the old `/setrrcdevice`
   address. Role changes still [need broader testing](#development-status).

@@ -36,7 +36,8 @@ enum settings_file_status {
     SETTINGS_FILE_BAD_SIZE,      /* header length differs from the bytes received after the header */
     SETTINGS_FILE_BAD_VERSION,   /* newer than 2.95 */
     SETTINGS_FILE_TOO_BIG,       /* image longer than 0x4f1 */
-    SETTINGS_FILE_BAD_CRC
+    SETTINGS_FILE_BAD_CRC,
+    SETTINGS_FILE_BAD_OPENRRC    /* the OpenRRC part of a full backup (openrrc_backup.h); set by the web server */
 };
 
 struct settings_file_input {

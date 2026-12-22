@@ -82,7 +82,7 @@ static void test_large_file_is_counted_not_stored(void)
     CHECK(u.complete);
     struct settings_file_input in = settings_import_file(&u);
     CHECK_EQ_INT(5000, in.received);
-    CHECK_EQ_INT(SETTINGS_FILE_SIZE, in.stored);
+    CHECK_EQ_INT(SETTINGS_FILE_SIZE + OPENRRC_BACKUP_MAX, in.stored);
 }
 
 static void test_limit_aborts_without_answer(void)

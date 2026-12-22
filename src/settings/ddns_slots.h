@@ -3,7 +3,7 @@
  * another provider and go back. The DDNS client reads the live settings only and does not know the slots.
  *
  * They live in a record of their own, two copies in two serial-flash sectors that neither v2.95 nor Setup Manager uses. They are
- * shared by all profiles and are not part of a settings backup. They hold passwords: a factory reset erases them.
+ * shared by all profiles and are not part of the v2.95 settings file (a full backup has them: openrrc_backup.h). They hold passwords: a factory reset erases them.
  *
  * Record: "ODNS", version, slot count, the slots, CRC-16/XMODEM (little endian) over everything before it.
  * Slot: the settings bytes from the check interval to the DDNS password, then the provider byte. No host name: free. */
@@ -11,6 +11,7 @@
 #define RRC_SETTINGS_DDNS_SLOTS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "settings/settings.h"
@@ -58,6 +59,12 @@ enum ddns_slots_status ddns_slots_keep(const struct settings_flash_hal *flash, c
 enum ddns_slots_status ddns_slots_use(const struct settings_flash_hal *flash, struct settings *live, unsigned slot);
 enum ddns_slots_status ddns_slots_add(const struct settings_flash_hal *flash, struct settings *live);
 enum ddns_slots_status ddns_slots_remove(const struct settings_flash_hal *flash, struct settings *live);
+
+/* Backup (settings/openrrc_backup.h). seal: writes the CRC of the DDNS_SLOTS_RECORD bytes at `rec`. check: `rec` is a whole
+ * record. restore: replaces all slots with those of a checked record; false when the flash did not take it. */
+void ddns_slots_seal(uint8_t *rec);
+bool ddns_slots_check(const uint8_t *rec, size_t len);
+bool ddns_slots_restore(const struct settings_flash_hal *flash, const uint8_t *rec);
 
 /* Factory reset. Leaves sectors alone that hold no record. */
 bool ddns_slots_erase(const struct settings_flash_hal *flash);
