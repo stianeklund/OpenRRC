@@ -16,6 +16,7 @@
 enum { OUT_MAX = 65536, PCBS = 4 };
 
 struct fake {
+    const char *build;   /* build ID of fk_info; NULL: none */
     struct settings settings;
     struct web_server web;
     uint8_t out[PCBS][OUT_MAX];
@@ -83,12 +84,12 @@ static void fk_status(void *ctx, struct status_page_input *out)
 }
 static void fk_info(void *ctx, struct system_info_data *out)
 {
-    (void)ctx;
     memset(out, 0, sizeof *out);
     out->sw_major = 2;
     out->sw_minor = 95;
     out->compiler = "4.6.2";
     out->build_stamp = "May  4 2019 08:32:26";
+    out->openrrc_build = ((const struct fake *)ctx)->build;
     out->wifi_network = "";
     out->ip[0] = 10;
     out->ip[3] = 2;
@@ -578,6 +579,37 @@ static void test_export_bin_streams_in_pieces_and_roundtrips(void)
     CHECK(body != NULL && memcmp(body, "JrA", 3) == 0);
     CHECK(memcmp(body + 16, f->settings.raw, SETTINGS_IMAGE_SIZE) == 0);
     free(f);
+}
+
+/* OpenRRC deviation: the version and the build ID in the file names of both downloads. */
+static void test_export_names_carry_version_and_build(void)
+{
+    static const struct { const char *build, *bin, *html; } T[] = {
+        {"0a7d731", "filename=RRC-1258-settings-2.95-0a7d731.bin\r\n", "filename=RRCsettings-2.95-0a7d731.html\r\n"},
+        {"0a7d731-dirty", "filename=RRC-1258-settings-2.95-0a7d731-dirty.bin\r\n",
+         "filename=RRCsettings-2.95-0a7d731-dirty.html\r\n"},
+        {"", "filename=RRC-1258-settings.bin\r\n", "filename=RRCsettings.html\r\n"},
+        /* too long: cut to 40 characters, and the answer is still complete */
+        {"0123456789012345678901234567890123456789XYZ",
+         "filename=RRC-1258-settings-2.95-0123456789012345678901234567890123456789.bin\r\n",
+         "filename=RRCsettings-2.95-0123456789012345678901234567890123456789.html\r\n"},
+    };
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
+        for (int html = 0; html < 2; ++html) {
+            struct fake *f = alloc_fake(300);
+            size_t len;
+            f->build = T[i].build;
+            start_get(f, 0, html ? "/exportHTML" : "/exportBin", NULL);
+            drain(f, 0, 400);
+            CHECK(f->closed[0]);
+            CHECK(strstr(answer(f, 0), html ? T[i].html : T[i].bin) != NULL);
+            const char *cl = strstr(answer(f, 0), "Content-Length: ");
+            CHECK(cl != NULL);
+            (void)body_after_head(f, 0, &len);
+            CHECK_EQ_INT(strtoul(cl + 16, NULL, 10), len);
+            free(f);
+        }
+    }
 }
 
 static void test_export_html_streams_with_exact_length_and_masks_passwords(void)
@@ -1731,6 +1763,7 @@ int main(void)
     RUN(test_vendor_rst_and_pid_routes_are_absent);
     RUN(test_settings_pages_share_one_render_per_poll);
     RUN(test_export_bin_streams_in_pieces_and_roundtrips);
+    RUN(test_export_names_carry_version_and_build);
     RUN(test_export_html_streams_with_exact_length_and_masks_passwords);
     RUN(test_stream_is_cut_cleanly_when_connection_dies);
     RUN(test_third_concurrent_stream_waits_for_a_slot);

@@ -13,9 +13,19 @@
     "Cache-Control: no-store, no-cache, must-revalidate, post-check=0, pre-check=0\r\n"              \
     "Pragma: no-cache\r\n"
 
-static size_t put_head(char *out, size_t cap, const char *disposition_and_type, unsigned long length)
+/* Head of a download named "<stem><extension>", or "<stem>-<version>-<build ID><extension>" when `info` has a build ID. */
+static size_t put_head(char *out, size_t cap, const struct system_info_data *info, const char *stem, const char *extension,
+                       const char *type, unsigned long length)
 {
-    int n = fmt_snprintf(out, cap, HEAD_COMMON "%sContent-Length: %lu\r\n\r\n", disposition_and_type, length);
+    char tag[SETTINGS_EXPORT_BUILD_MAX + sizeof "-255.255-"] = "";
+
+    if (info != NULL && info->openrrc_build != NULL && info->openrrc_build[0] != '\0')
+        (void)fmt_snprintf(tag, sizeof tag, "-%u.%u-%.*s", (unsigned)info->sw_major, (unsigned)info->sw_minor,
+                           (int)SETTINGS_EXPORT_BUILD_MAX, info->openrrc_build);
+    int n = fmt_snprintf(out, cap,
+                         HEAD_COMMON "Content-disposition: attachment; filename=%s%s%s\r\n"
+                                     "Content-Type: %s\r\nContent-Length: %lu\r\n\r\n",
+                         stem, tag, extension, type, length);
     if (n < 0 || (size_t)n >= cap) {
         if (cap > 0) {
             out[0] = '\0';
@@ -25,20 +35,14 @@ static size_t put_head(char *out, size_t cap, const char *disposition_and_type, 
     return (size_t)n;
 }
 
-size_t settings_export_bin_head(char *out, size_t cap)
+size_t settings_export_bin_head(char *out, size_t cap, const struct system_info_data *info)
 {
-    return put_head(out, cap,
-                    "Content-disposition: attachment; filename=RRC-1258-settings.bin\r\n"
-                    "Content-Type: application/octet-stream\r\n",
-                    SETTINGS_FILE_SIZE);
+    return put_head(out, cap, info, "RRC-1258-settings", ".bin", "application/octet-stream", SETTINGS_FILE_SIZE);
 }
 
-size_t settings_export_html_head(char *out, size_t cap, size_t body_len)
+size_t settings_export_html_head(char *out, size_t cap, const struct system_info_data *info, size_t body_len)
 {
-    return put_head(out, cap,
-                    "Content-disposition: attachment; filename=RRCsettings.html\r\n"
-                    "Content-Type: application/x-octet-stream\r\n",
-                    (unsigned long)body_len);
+    return put_head(out, cap, info, "RRCsettings", ".html", "application/x-octet-stream", (unsigned long)body_len);
 }
 
 /* Report body; the value of a row is what settings_format gives. */

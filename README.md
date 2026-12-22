@@ -68,7 +68,8 @@ theme. The screenshot below shows the System status page with sample data.
 - **Check your bootloader.** OpenRRC targets bootloader **V1.14** and is compatible with **V1.5**. Do not install it on
   other bootloader versions.
 - **Back up your settings.** Open `/exportBin` on the unit's web interface to download the settings file. It covers only the
-  current profile, so repeat this for every profile you use. The file contains your passwords, so keep it private.
+  current profile, so repeat this for every profile you use. OpenRRC puts its version and build in the
+  file name. The file contains your passwords, so keep it private.
 - **Set COM1 mode to `0` (`Inactive`) in every profile.** In any other mode, the bootloader's serial
   console is off and you cannot flash or recover the unit with XMODEM.
 - **Use the read-only image on untested hardware revisions.** The `-ro.img` build (`OpenRRC-<version>-<commit>-ro.img`)

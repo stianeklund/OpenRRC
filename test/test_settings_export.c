@@ -12,20 +12,20 @@
 static void test_bin_head_matches_reference(void)
 {
     char head[600];
-    size_t n = settings_export_bin_head(head, sizeof head);
+    size_t n = settings_export_bin_head(head, sizeof head, NULL);
     /* compatibility format of the download head: both LFs that end it are sent as CR LF */
     char want[600];
     snprintf(want, sizeof want, "%sContent-Length: %lu\r\n\r\n", FW_WF_BIN_HEAD, (unsigned long)0x501);
     CHECK_EQ_STR(want, head);
     CHECK_EQ_INT(strlen(want), n);
     CHECK_EQ_STR("Content-Length: %lu\n\n", FW_WF_BIN_CONTENT_LENGTH);
-    CHECK_EQ_INT(0, settings_export_bin_head(head, 50));
+    CHECK_EQ_INT(0, settings_export_bin_head(head, 50, NULL));
 }
 
 static void test_html_head(void)
 {
     char head[600];
-    size_t n = settings_export_html_head(head, sizeof head, 70000);
+    size_t n = settings_export_html_head(head, sizeof head, NULL, 70000);
     char want[600];
     snprintf(want, sizeof want, "%sContent-Length: 70000\r\n\r\n", FW_WF_HTML_HEAD);
     CHECK_EQ_STR(want, head);

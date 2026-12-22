@@ -65,7 +65,7 @@ enum {
     NEED_PROFILES = 1u << 3,
     NEED_DYNDNS = 1u << 4,
     NEED_DDNS_SLOTS = 1u << 5,
-    EXPORT_HEAD_MAX = 384        /* the response head of /exportHTML is about 250 bytes */
+    EXPORT_HEAD_MAX = 384        /* the response head of /exportHTML is at most about 340 bytes */
 };
 
 static void log_line(struct web_server *w, const char *text)
@@ -268,7 +268,7 @@ static void generate_export_bin(struct html_sink *out, const struct web_snapshot
 {
     char head[400];
     uint8_t file[SETTINGS_FILE_SIZE];
-    size_t head_len = settings_export_bin_head(head, sizeof head);
+    size_t head_len = settings_export_bin_head(head, sizeof head, &snap->info);
     size_t file_len = settings_file_build(file, sizeof file, &snap->settings);
     if (head_len == 0 || file_len != sizeof file) {
         out->overflow = true;
@@ -305,7 +305,7 @@ static void generate_export_html(struct web_server *w, struct html_sink *out, co
     settings_export_html_write(&measure, &env);
     const size_t body_len = html_sink_finish(&measure);
     char head[EXPORT_HEAD_MAX];
-    const size_t head_len = settings_export_html_head(head, sizeof head, body_len);
+    const size_t head_len = settings_export_html_head(head, sizeof head, &snap->info, body_len);
     if (body_len == 0 || head_len == 0) {
         out->overflow = true;
         return;
@@ -492,6 +492,7 @@ static unsigned route_needs(enum web_route route)
     case WEB_ROUTE_SETTINGS: return NEED_INFO | NEED_DDNS_SLOTS;
     case WEB_ROUTE_STATUS: return NEED_STATUS;
     case WEB_ROUTE_EXPORT_HTML: return NEED_INFO | NEED_STATUS;
+    case WEB_ROUTE_EXPORT_BIN: return NEED_INFO;             /* version and build ID in the file name */
     case WEB_ROUTE_WIFISCAN: return NEED_WIFI;
     case WEB_ROUTE_PROFILES: return NEED_PROFILES;
     case WEB_ROUTE_DYNDNS: return NEED_DYNDNS;
