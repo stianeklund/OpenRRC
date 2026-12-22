@@ -95,8 +95,21 @@ static void test_stuck_clock(void)
     CHECK(!run(5));
 }
 
+/* The bare clock test drives no pin. */
+static void test_toggle_check_only(void)
+{
+    clock_mode = CLOCK_TOGGLES;
+    n_ops = 0;
+    clock_reads = 0;
+    CHECK(port_eth_ref_clock_toggles());
+    CHECK_EQ_INT(0, n_ops);
+    clock_mode = CLOCK_STUCK_LOW;
+    CHECK(!port_eth_ref_clock_toggles());
+}
+
 int main(void)
 {
+    RUN(test_toggle_check_only);
     RUN(test_revision_5);
     RUN(test_other_revisions);
     RUN(test_stuck_clock);

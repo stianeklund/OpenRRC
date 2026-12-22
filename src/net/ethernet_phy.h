@@ -13,7 +13,8 @@ enum eth_status {
     ETH_OK = 0,
     ETH_ERR_INVALID,  /* bad argument or impossible ring index */
     ETH_ERR_TIMEOUT,  /* MDIO busy never cleared, or PHY reset bit never self-cleared */
-    ETH_ERR_NO_PHY    /* MII ID registers matched none of the known PHYs */
+    ETH_ERR_NO_PHY,   /* MII ID registers matched none of the known PHYs */
+    ETH_ERR_NO_CLOCK  /* ENET_REF_CLK did not come back after a PHY reset */
 };
 
 enum eth_phy_id {
@@ -63,7 +64,11 @@ enum eth_event_kind {
     ETH_EVENT_PREFER_RENEGOTIATE,   /* always */
     ETH_EVENT_PREFER_SUCCESS,       /* always */
     ETH_EVENT_PREFER_REVERT,        /* always */
-    ETH_EVENT_PHY_ID_RETRIED        /* always; OpenRRC diagnostic: attempts */
+    ETH_EVENT_PHY_ID_RETRIED,       /* always; OpenRRC diagnostic: attempts */
+    ETH_EVENT_DATAPATH_STOPPED,     /* always; a runtime PHY reconfigure failed, repaired by a later link poll */
+    ETH_EVENT_RX_FATAL,             /* always; RX and TX datapaths reset after a fatal receive overrun */
+    ETH_EVENT_TX_FATAL,             /* always; the same after a fatal transmit underrun */
+    ETH_EVENT_TX_STUCK              /* always; the same after the transmitter stopped with a full ring */
 };
 
 struct eth_event {
@@ -91,10 +96,15 @@ enum {
 /* Bounds of the busy-wait loops. */
 enum {
     ETH_MDIO_POLL_LIMIT = 100000,
-    ETH_RESET_POLL_LIMIT = 100000,
-    ETH_PHY_RESET_PULSE_LOOPS = 10000,
+    ETH_RESET_POLL_LIMIT = 30000,   /* about 0.6 s; IEEE 802.3 allows a PHY 0.5 s to finish a reset */
+    /* Wait for ENET_REF_CLK after a PHY reset: up to this many checks, this many delay loops apart. */
+    ETH_CLOCK_WAIT_ATTEMPTS = 100,
+    ETH_CLOCK_WAIT_LOOPS = 10000,
     ETH_PHY_SETTLE_LOOPS = 32,
-    ETH_MAC_RESET_LOOPS = 4,
+    /* The MAC resets are held for about 90 us: many MAC clock periods, also at 10 Mbit/s. */
+    ETH_MAC_RESET_LOOPS = 500,
+    ETH_TX_STUCK_POLLS = 2,         /* link polls (1 s) with a full TX ring that takes no frame: the transmitter is stuck */
+    ETH_REPAIR_POLLS = 5,           /* link polls between two attempts to repair a failed reconfigure */
     ETH_PREFER_RETRIES = 5,
     /* Deliberate deviation: one ID read after the MII reset is not enough. On a radio unit that read sometimes returns a
      * wrong ID (more often with USB connected), which left Ethernet off for the whole boot or switched to the DM9161
@@ -112,6 +122,9 @@ struct eth_counters {
     /* OpenRRC diagnostic: polls that found the receive ring full (ETH_RING_SIZE - 1 frames waiting). The EMAC has no
      * descriptor for a frame that arrives then, so frames may have been lost while the main loop was away. */
     uint32_t rx_ring_full;
+    uint32_t rx_fatal;         /* datapath resets, by cause (see eth_link_poll) */
+    uint32_t tx_fatal;
+    uint32_t tx_stuck;
 };
 
 struct eth_phy {
@@ -131,6 +144,12 @@ struct eth_phy {
      * ETH_MDIO_FAIL_WRITE ORed with the MII register. Kept until eth_phy_init. */
     uint16_t mdio_fail;
     uint8_t id_attempts;      /* ID reads the last eth_phy_configure needed (1 = first read was good) */
+    uint8_t start_status;     /* enum eth_status of the last eth_start (diagnostic) */
+    enum eth_mode phy_mode;   /* mode of the last eth_phy_configure; a repair sets it again */
+    enum eth_status fault;    /* not ETH_OK: a runtime reconfigure failed like this; RX and TX are stopped until a repair */
+    uint8_t repair_wait;      /* link polls left before the next repair attempt */
+    bool tx_slot_taken;       /* the TX ring had room for a frame since the last link poll */
+    uint8_t tx_stuck_polls;
     /* Ordered diagnostics for the owner (console text: eth_event_text); NULL drops them. Set after eth_phy_init. */
     void (*event)(void *ctx, const struct eth_event *event);
     void *event_ctx;
@@ -159,10 +178,15 @@ enum eth_status eth_phy_configure(struct eth_phy *e, enum eth_mode mode);
 /* Powers/unpowers the PHY via MII control bit 11. */
 enum eth_status eth_phy_power_down(struct eth_phy *e, bool power_down);
 
-/* MAC bring-up: clocks, PHY reset pulse, MAC reset, PHY configure, address, rings, enable. */
+/* MAC bring-up: clocks, MAC reset, PHY configure, address, datapath reset, rings, enable. The caller has already pulsed the
+ * PHY reset pin and seen ENET_REF_CLK running; the pin is not pulsed again (deviation: v2.95 pulses it a second time and
+ * resets the MAC without looking at the clock). */
 enum eth_status eth_start(struct eth_phy *e);
 
-/* One poll of the link state machine (called periodically). */
+/* One poll of the link state machine, called every second. OpenRRC: it also resets both datapaths after an error the EMAC
+ * does not leave by itself: a fatal receive overrun or transmit underrun (IntStatus; the manual requires the reset), or a
+ * full TX ring that has taken no frame for ETH_TX_STUCK_POLLS polls. Frames still in the rings are lost. A receiver that is
+ * dead without an overrun looks like a quiet network and is not detected. */
 enum eth_status eth_link_poll(struct eth_phy *e);
 
 /* Queues one contiguous Ethernet frame (no lwIP pad). A full ring is not an error:
@@ -215,6 +239,10 @@ enum eth_status eth_rx_release(struct eth_phy *e, const struct eth_rx_slot *slot
 /* True while the 10 Mbit preference procedure is armed or running. The
  * network-ready test treats the wired link as not ready in this state. */
 bool eth_prefer_pending(const struct eth_phy *e);
+
+/* Snapshot of the EMAC, its ring indices and the PHY for the console, one line per call of `line` (with newline). Only for
+ * a started interface. With ENET_REF_CLK stopped it reports that and reads no MAC register. Changes no state. */
+void eth_diag_report(struct eth_phy *e, void (*line)(void *ctx, const char *text), void *ctx);
 
 const char *eth_phy_name(enum eth_phy_id id);
 const char *eth_speed_name(enum eth_speed speed);

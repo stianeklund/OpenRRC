@@ -20,6 +20,9 @@ struct fake {
     unsigned idle_calls;
     unsigned release_after_idle;
     bool link_up;
+    bool phy_present;        /* MII ID registers answer as a KSZ8081RNA */
+    uint32_t mii_reg;
+    unsigned ref_checks;
     uint32_t raw_supply;
     uint32_t raw_hw_rev;    /* ADC channel 5; 0 = the default revision 4 reading */
     bool cts_p209, cts_p428;
@@ -203,7 +206,7 @@ static void led_drive(void *c, enum status_led_channel ch, bool on) { (void)ch; 
 
 /* ---- net ---- */
 static void n_stack(void *c, const struct platform_net_params *p) { (void)p; note(c, "stack_init%.0u", 0); }
-static bool n_ref(void *c) { (void)c; return true; }
+static bool n_ref(void *c) { ++((struct fake *)c)->ref_checks; return true; }
 static bool n_wifi(void *c) { note(c, "wifi_start%.0u", 0); return false; }
 static void n_conf(void *c, const struct platform_net_params *p) { (void)p; note(c, "netif_configure%.0u", 0); }
 static bool n_up(void *c) { return ((struct fake *)c)->link_up; }
@@ -258,14 +261,25 @@ static bool n_bcast(void *c, enum platform_socket s, const uint8_t *d, size_t n,
 static void n_dnsreq(void *c, const char *h) { (void)c; (void)h; }
 static bool n_dnsres(void *c, uint8_t ip[4]) { (void)c; (void)ip; return false; }
 
-/* ---- ethernet: registers read as zero, so the MDIO never reports ready and the PHY start-up times out ---- */
-static uint32_t e_rd(void *c, enum eth_reg r) { (void)c; (void)r; return 0; }
-static void e_wr(void *c, enum eth_reg r, uint32_t v) { (void)c; (void)r; (void)v; }
+/* ---- ethernet: registers read as zero, so the PHY start-up finds no PHY unless phy_present is set ---- */
+static uint32_t e_rd(void *c, enum eth_reg r)
+{
+    const struct fake *f = c;
+
+    if (r != ETH_REG_MRDD || !f->phy_present)
+        return 0;
+    return f->mii_reg == 2 ? 0x0022u : f->mii_reg == 3 ? 0x1560u : 0u;
+}
+static void e_wr(void *c, enum eth_reg r, uint32_t v)
+{
+    if (r == ETH_REG_MADR)
+        ((struct fake *)c)->mii_reg = v;
+}
 static uint32_t e_m32(void *c, uint32_t a) { (void)c; (void)a; return 0; }
 static void e_w32(void *c, uint32_t a, uint32_t v) { (void)c; (void)a; (void)v; }
 static void e_mr(void *c, uint32_t a, uint8_t *d, size_t n) { (void)c; (void)a; memset(d, 0, n); }
 static void e_mw(void *c, uint32_t a, const uint8_t *d, size_t n) { (void)c; (void)a; (void)d; (void)n; }
-static void e_rst(void *c, bool a) { (void)c; (void)a; }
+static bool e_clk(void *c) { (void)c; return true; }
 static void e_rst_led(void *c, bool on) { (void)c; (void)on; }
 static void e_loops(void *c, uint32_t n) { (void)c; (void)n; }
 
@@ -356,7 +370,7 @@ static void build_hal(struct platform_hal *h, struct fake *f)
     h->ext_io = (struct ext_io_hal){f, x_p2, x_p2, x_pol, x_setpol, x_clear, x_setpol, x_install, x_irq, NULL, NULL};
     h->ext_io.configure_edge = (void (*)(void *, unsigned, bool))x_setpol;
     h->led = (struct status_led_hal){f, led_drive};
-    h->eth = (struct eth_hal){f, e_rd, e_wr, e_m32, e_w32, e_mr, e_mw, e_rst, e_rst_led, e_loops};
+    h->eth = (struct eth_hal){f, e_rd, e_wr, e_m32, e_w32, e_mr, e_mw, e_clk, e_rst_led, e_loops};
     h->net = (struct platform_net_hal){f, n_stack, n_ref, n_conf, n_up, n_addr, n_poll, n_open, n_close, n_send,
                                        n_bcast, n_dnsreq, n_dnsres, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                                        n_wifi};
@@ -822,6 +836,54 @@ static void run_ms(unsigned count)
         app_tick_1ms(&app_instance);
         app_poll(&app_instance);
     }
+}
+
+/* Ethernet that does not start at boot is tried again after 5, 10, 20, 40, 60, 60 ... s until it runs. */
+static void failed_ethernet_start_is_retried(void)
+{
+    struct fake f;
+
+    start(&f, false);                              /* USB power: off on purpose, no retry */
+    (void)app_boot(&app_instance);
+    run_ms(6100);
+    CHECK_EQ_INT(0, f.ref_checks);
+    CHECK_EQ_INT(0, app_instance.eth_retry_wait_s);
+
+    start(&f, false);
+    f.raw_supply = 900;
+    (void)app_boot(&app_instance);
+    CHECK(!app_instance.eth_running);
+    CHECK_EQ_INT(ETH_ERR_NO_PHY, app_instance.eth.start_status);
+    CHECK_EQ_INT(1, f.ref_checks);
+    run_ms(4900);
+    CHECK_EQ_INT(1, f.ref_checks);
+    run_ms(200);
+    CHECK_EQ_INT(2, f.ref_checks);
+    CHECK_EQ_INT(10, app_instance.eth_retry_wait_s);
+    static const uint8_t next_s[] = {20, 40, 60, 60};
+    for (size_t i = 0; i < sizeof next_s; ++i) {
+        app_instance.eth_retry_wait_s = 1;
+        run_ms(1000);
+        CHECK_EQ_INT(3 + i, f.ref_checks);
+        CHECK_EQ_INT(next_s[i], app_instance.eth_retry_wait_s);
+    }
+
+    f.phy_present = true;
+    app_instance.eth_retry_wait_s = 1;
+    app_instance.sip.state = SIP_STATE_IN_CALL;    /* a call postpones the attempt */
+    run_ms(2000);
+    CHECK(!app_instance.eth_running);
+    CHECK(find_from(&f, 0, "netif_configure") < 0);
+    app_instance.sip.state = SIP_STATE_IDLE;
+    run_ms(1000);
+    CHECK(app_instance.eth_running);
+    const int at = find_from(&f, 0, "netif_configure");
+    CHECK(at >= 0);
+    CHECK_EQ_INT(0, app_instance.eth_retry_wait_s);
+    const unsigned checks = f.ref_checks;
+    run_ms(3000);
+    CHECK_EQ_INT(checks, f.ref_checks);
+    CHECK(find_from(&f, (unsigned)at + 1, "netif_configure") < 0);
 }
 
 /* The keyer block is applied only at boot of a control panel in a mode other than 0 and 11; every other unit keeps the .data defaults. */
@@ -1972,6 +2034,7 @@ int main(void)
     RUN(controller_rtp_mute_ends_with_the_call);
     RUN(external_power_led_pattern);
     RUN(scheduler_ticks);
+    RUN(failed_ethernet_start_is_retried);
     RUN(keyer_block_is_applied_only_on_a_panel_in_a_keyer_mode);
     RUN(keyer_live_settings_follow_without_flushing_the_block);
     RUN(keyer_paddle_keys_the_output_and_sidetone);

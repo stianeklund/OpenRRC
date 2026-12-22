@@ -149,6 +149,7 @@
 #define R_MAC_SA1 0xffe00044u
 #define R_MAC_SA2 0xffe00048u
 #define R_MAC_Command 0xffe00100u
+#define R_MAC_Status 0xffe00104u
 #define R_MAC_RxDescriptor 0xffe00108u
 #define R_MAC_RxStatus 0xffe0010cu
 #define R_MAC_RxDescriptorNumber 0xffe00110u
@@ -161,6 +162,8 @@
 #define R_MAC_TxConsumeIndex 0xffe0012cu
 #define R_MAC_RxFilterCtrl 0xffe00200u
 #define R_MAC_IntClear 0xffe00fe8u
+#define R_MAC_RSV 0xffe00160u
+#define R_MAC_IntStatus 0xffe00fe0u
 #define R_MAC_Module_ID 0xffe00ffcu
 
 /* ---- USB device controller ---- */

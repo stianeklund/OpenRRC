@@ -47,6 +47,8 @@
 #include "sip/sip_session.h"
 
 enum {
+    APP_ETH_RETRY_FIRST_S = 5,            /* Ethernet start failed at boot: next attempt, then double the time up to the maximum */
+    APP_ETH_RETRY_MAX_S = 60,
     APP_WATCHDOG_BOOT_MS = 5000,          /* armed before anything else; re-armed only after a factory-reset hold */
     APP_WATCHDOG_RESET_HOLD_MS = 60000,   /* armed while the factory-reset pin is held */
     APP_FACTORY_RESET_ARM_MS = 15000,     /* hold time until the defaults are written */
@@ -122,6 +124,8 @@ struct app {
     /* --- network --- */
     struct eth_phy eth;
     bool eth_running;
+    uint8_t eth_retry_wait_s;       /* OpenRRC: seconds until the next Ethernet start attempt, 0 = none planned */
+    uint8_t eth_retry_interval_s;
     bool link_up_seen;              /* previous pass saw the link up */
     bool link_started;              /* 1 s slot 10 already started the listeners */
     bool resolving_dns;             /* re-entrancy guard for blocking sip_resolve */

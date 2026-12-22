@@ -216,6 +216,8 @@ static void task_link_start(void *ctx)
     }
 }
 
+static void task_net_1s(void *ctx);
+
 static void wire_scheduler(struct app *a)
 {
     struct scheduler *s = &a->sched;
@@ -248,7 +250,7 @@ static void wire_scheduler(struct app *a)
 
     scheduler_set_step(s, SCHEDULER_GROUP_1S, 0, task_countdown, a);
     scheduler_set_step(s, SCHEDULER_GROUP_1S, 1, task_watchdog, a);
-    scheduler_set_step(s, SCHEDULER_GROUP_1S, 2, run_service, &a->service[APP_SERVICE_NET_1S]);
+    scheduler_set_step(s, SCHEDULER_GROUP_1S, 2, task_net_1s, a);
     scheduler_set_step(s, SCHEDULER_GROUP_1S, 3, run_service, &a->service[APP_SERVICE_SNTP]);
     scheduler_set_step(s, SCHEDULER_GROUP_1S, 4, run_service, &a->service[APP_SERVICE_DIAG]);
     scheduler_set_step(s, SCHEDULER_GROUP_1S, 5, task_radio_1s, a);
@@ -952,7 +954,6 @@ static void boot_audio(struct app *a)
     a->mixer.sw.stereo = num8(a, SETTING_AUDIO_DUAL_RX) != 0;
 }
 
-/* main() step 19: network start. */
 /* Ethernet diagnostics always go to the console (there is no debug flag). */
 static void eth_console(void *ctx, const struct eth_event *ev)
 {
@@ -962,6 +963,55 @@ static void eth_console(void *ctx, const struct eth_event *ev)
     say(ctx, NET_INFO, line);
 }
 
+/* One attempt, with the PHY reset pulse and the clock check. Takes about 0.2 s, at worst about 1.5 s. */
+static bool start_ethernet(struct app *a)
+{
+    const struct platform_net_params *p = &a->net_params;
+    const struct platform_net_hal *net = &a->hw->net;
+
+    if (eth_phy_init(&a->eth, &a->hw->eth, p->mac, (enum eth_mode)p->eth_mode, a->hw_rev) != ETH_OK) {
+        say(a, NET_ERROR, "ethernet phy init failed");
+        return false;
+    }
+    eth_phy_set_event_sink(&a->eth, eth_console, a);
+    if (!net->ref_clock_running(net->ctx)) {
+        a->eth.start_status = ETH_ERR_NO_CLOCK;
+        say(a, NET_ERROR, "ethernet reference clock not running");
+        return false;
+    }
+    const enum eth_status started = eth_start(&a->eth);
+    if (started != ETH_OK) {
+        /* OpenRRC diagnostic (v2.95 stays silent here): status 1 invalid, 2 MDIO/PHY reset timeout, 3 no PHY, 4 no ref clock;
+         * mdio 0x1rr = read of MII register rr timed out, 0x2rr = write. */
+        sayf2(a, NET_ERROR, "ethernet start failed: status %lu, mdio 0x%03lx", (unsigned long)started,
+              (unsigned long)a->eth.mdio_fail);
+        return false;
+    }
+    a->eth_running = true;
+    net->netif_configure(net->ctx, p);
+    return true;
+}
+
+/* 1 s slot 2. Deviation: v2.95 starts Ethernet once, and a failed start leaves the unit without it until a restart. A call (over
+ * Wi-Fi) postpones the attempt, which blocks the main loop. The watchdog was fed in slot 1. */
+static void task_net_1s(void *ctx)
+{
+    struct app *a = ctx;
+
+    if (a->eth_retry_wait_s != 0 && a->sip.state != SIP_STATE_IN_CALL && --a->eth_retry_wait_s == 0) {
+        if (start_ethernet(a)) {
+            say(a, NET_INFO, "ethernet started on a later attempt");
+        } else {
+            a->eth_retry_interval_s = a->eth_retry_interval_s > APP_ETH_RETRY_MAX_S / 2
+                                          ? (uint8_t)APP_ETH_RETRY_MAX_S
+                                          : (uint8_t)(a->eth_retry_interval_s * 2);
+            a->eth_retry_wait_s = a->eth_retry_interval_s;
+        }
+    }
+    run_service(&a->service[APP_SERVICE_NET_1S]);
+}
+
+/* main() step 19: network start. */
 static void boot_network(struct app *a)
 {
     struct platform_net_params *p = &a->net_params;
@@ -984,24 +1034,9 @@ static void boot_network(struct app *a)
         say(a, NET_INFO, "usb power: ethernet off");
         return;
     }
-    if (eth_phy_init(&a->eth, &a->hw->eth, p->mac, (enum eth_mode)p->eth_mode, a->hw_rev) != ETH_OK) {
-        say(a, NET_ERROR, "ethernet phy init failed");
-        return;
-    }
-    eth_phy_set_event_sink(&a->eth, eth_console, a);
-    if (!net->ref_clock_running(net->ctx)) {
-        say(a, NET_ERROR, "ethernet reference clock not running");
-        return;
-    }
-    const enum eth_status started = eth_start(&a->eth);
-    if (started == ETH_OK) {
-        a->eth_running = true;
-        net->netif_configure(net->ctx, p);
-    } else {
-        /* OpenRRC diagnostic (v2.95 stays silent here): status 1 invalid, 2 MDIO/PHY reset timeout, 3 no PHY;
-         * mdio 0x1rr = read of MII register rr timed out, 0x2rr = write. */
-        sayf2(a, NET_ERROR, "ethernet start failed: status %lu, mdio 0x%03lx", (unsigned long)started,
-              (unsigned long)a->eth.mdio_fail);
+    if (!start_ethernet(a)) {
+        a->eth_retry_interval_s = APP_ETH_RETRY_FIRST_S;
+        a->eth_retry_wait_s = APP_ETH_RETRY_FIRST_S;
     }
 }
 

@@ -4,10 +4,11 @@
 #include <stddef.h>
 
 #include "port/lpc2387/lpc23xx_regs.h"
+#include "port/lpc2387/port_eth_clock.h"
 #include "port/lpc2387/port_gpio.h"
 
-/* Pins: PHY reset P0.19 (low = reset), 100 Mbit indicator P0.27 (low = lit). */
-enum { PHY_RESET_PIN = 19, SPEED_LED_PIN = 27, EMAC_SRAM_BYTES = 0x4000, WORD_MASK = 3u };
+/* Pins: 100 Mbit indicator P0.27 (low = lit). */
+enum { SPEED_LED_PIN = 27, EMAC_SRAM_BYTES = 0x4000, WORD_MASK = 3u };
 
 static const uint32_t reg_addr[ETH_REG_COUNT] = {
     [ETH_REG_PCONP] = R_SCB_PCONP,
@@ -42,6 +43,9 @@ static const uint32_t reg_addr[ETH_REG_COUNT] = {
     [ETH_REG_RX_CONSUME_INDEX] = R_MAC_RxConsumeIndex,
     [ETH_REG_RX_FILTER_CTRL] = R_MAC_RxFilterCtrl,
     [ETH_REG_INT_CLEAR] = R_MAC_IntClear,
+    [ETH_REG_STATUS] = R_MAC_Status,
+    [ETH_REG_INT_STATUS] = R_MAC_IntStatus,
+    [ETH_REG_RSV] = R_MAC_RSV,
 };
 
 static bool in_sram(uint32_t addr, size_t len)
@@ -99,10 +103,10 @@ static void emac_mem_write(void *ctx, uint32_t addr, const uint8_t *src, size_t 
     }
 }
 
-static void emac_phy_reset(void *ctx, bool asserted)
+static bool emac_ref_clock_running(void *ctx)
 {
     (void)ctx;
-    gpio_write(0, PHY_RESET_PIN, !asserted);
+    return port_eth_ref_clock_toggles();
 }
 
 static void emac_speed_led(void *ctx, bool on)
@@ -127,7 +131,7 @@ void port_emac_fill(struct eth_hal *hal)
     hal->mem_write32 = emac_mem_write32;
     hal->mem_read = emac_mem_read;
     hal->mem_write = emac_mem_write;
-    hal->phy_reset = emac_phy_reset;
+    hal->ref_clock_running = emac_ref_clock_running;
     hal->speed_led = emac_speed_led;
     hal->delay_loops = emac_delay_loops;
 }

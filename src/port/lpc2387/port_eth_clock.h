@@ -10,4 +10,7 @@
  * seen low and high. False: no reference clock, Ethernet is skipped. */
 bool port_eth_ref_clock_running(uint8_t hw_rev);
 
+/* The P1.15 test alone: true when the line is seen low and then high. Drives no pin. */
+bool port_eth_ref_clock_toggles(void);
+
 #endif

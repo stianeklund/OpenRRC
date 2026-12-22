@@ -44,6 +44,8 @@ enum {
     COMMAND_RX_ENABLE = 0x01,
     COMMAND_TX_ENABLE = 0x02,
     COMMAND_RESET_ALL = 0x38,
+    COMMAND_RESET_DATAPATHS = 0x30, /* TxReset and RxReset; the host registers keep their values */
+    COMMAND_FULL_DUPLEX = 0x400,
     COMMAND_RMII = 0x200,
     COMMAND_HALF_BITS = 0x240,
     COMMAND_FULL_BITS = 0x640,
@@ -53,6 +55,7 @@ enum {
     IPGT_HALF = 0x12,
     IPGT_FULL = 0x15,
     MAC1_RESET_ALL = 0xcf00,
+    MAC1_RESET_DATAPATHS = 0x0f00,  /* Tx, MCS/Tx, Rx, MCS/Rx */
     MAC1_RX_ENABLE = 1,
     PCONP_EMAC = 0x40000000,
     MODULE_ID_PIN_WORKAROUND = 0x39022000,
@@ -62,6 +65,8 @@ enum {
     MAXF_VALUE = 0x600,
     RX_FILTER_VALUE = 0x22,
     INT_CLEAR_ALL = 0xffff,
+    INT_RX_OVERRUN = 0x01,          /* both fatal; set in IntStatus also with the interrupt disabled */
+    INT_TX_UNDERRUN = 0x10,
     RX_STATUS_ACCEPT_MASK = 0x7b800000,
     RX_STATUS_ACCEPT_VALUE = 0x40000000,
     RX_STATUS_NO_DESCRIPTOR = 0x20000000,
@@ -164,13 +169,14 @@ enum eth_status eth_phy_identify(struct eth_phy *e, enum eth_phy_id *id)
     return ETH_OK;
 }
 
-/* MAC side of a negotiated or forced link. Only ever ORs the Command bits,
- * so a full -> half change leaves the Command full-duplex bit set. */
+/* MAC side of a negotiated or forced link. */
 static void mac_apply_link(const struct eth_phy *e, bool full, bool fast)
 {
     wr(e, ETH_REG_MAC2, full ? MAC2_FULL : MAC2_HALF);
     if (fast) set_bits(e, ETH_REG_SUPP, SUPP_SPEED_100);
     else clear_bits(e, ETH_REG_SUPP, SUPP_SPEED_100);
+    if (!full)
+        clear_bits(e, ETH_REG_COMMAND, COMMAND_FULL_DUPLEX);   /* deviation: v2.95 only ever sets it */
     set_bits(e, ETH_REG_COMMAND, full ? COMMAND_FULL_BITS : COMMAND_HALF_BITS);
     wr(e, ETH_REG_IPGT, full ? IPGT_FULL : IPGT_HALF);
 }
@@ -218,6 +224,7 @@ enum eth_status eth_phy_configure(struct eth_phy *e, enum eth_mode mode)
     uint16_t control = 0;
     bool done = false;
     if (e == NULL) return ETH_ERR_INVALID;
+    e->phy_mode = mode;
 
     wr(e, ETH_REG_MCFG, MCFG_CLOCK);
     set_bits(e, ETH_REG_COMMAND, COMMAND_RMII);
@@ -273,7 +280,7 @@ enum eth_status eth_phy_init(struct eth_phy *e, const struct eth_hal *hal, const
         return ETH_ERR_INVALID;
     if (hal->reg_read == NULL || hal->reg_write == NULL || hal->mem_read32 == NULL ||
         hal->mem_write32 == NULL || hal->mem_read == NULL || hal->mem_write == NULL ||
-        hal->phy_reset == NULL || hal->speed_led == NULL || hal->delay_loops == NULL)
+        hal->ref_clock_running == NULL || hal->speed_led == NULL || hal->delay_loops == NULL)
         return ETH_ERR_INVALID;
     memset(e, 0, sizeof *e);
     e->hal = hal;
@@ -304,21 +311,62 @@ static void init_rings(const struct eth_phy *e)
     }
 }
 
+static enum eth_status wait_ref_clock(const struct eth_phy *e)
+{
+    for (unsigned n = 0; n < ETH_CLOCK_WAIT_ATTEMPTS; ++n) {
+        if (e->hal->ref_clock_running(e->hal->ctx))
+            return ETH_OK;
+        delay(e, ETH_CLOCK_WAIT_LOOPS);
+    }
+    return ETH_ERR_NO_CLOCK;
+}
+
+/* Stops RX and TX, resets both datapaths, rebuilds the rings and enables again. A PHY reset can disturb ENET_REF_CLK, which
+ * can leave the datapaths dead while MDIO and the link look fine. No RX or TX slot may be held by the caller. */
+static void datapath_start(const struct eth_phy *e)
+{
+    clear_bits(e, ETH_REG_COMMAND, COMMAND_TX_ENABLE | COMMAND_RX_ENABLE);
+    clear_bits(e, ETH_REG_MAC1, MAC1_RX_ENABLE);
+    set_bits(e, ETH_REG_MAC1, MAC1_RESET_DATAPATHS);
+    set_bits(e, ETH_REG_COMMAND, COMMAND_RESET_DATAPATHS);
+    delay(e, ETH_MAC_RESET_LOOPS);
+    clear_bits(e, ETH_REG_MAC1, MAC1_RESET_DATAPATHS);
+
+    init_rings(e);
+    wr(e, ETH_REG_TX_DESCRIPTOR, (uint32_t)ETH_TX_DESCRIPTORS);
+    wr(e, ETH_REG_TX_STATUS, (uint32_t)ETH_TX_STATUS_ARRAY);
+    wr(e, ETH_REG_TX_DESCRIPTOR_NUMBER, ETH_RING_SIZE - 1);
+    wr(e, ETH_REG_TX_PRODUCE_INDEX, 0);
+    wr(e, ETH_REG_RX_DESCRIPTOR, (uint32_t)ETH_RX_DESCRIPTORS);
+    wr(e, ETH_REG_RX_STATUS, (uint32_t)ETH_RX_STATUS_ARRAY);
+    wr(e, ETH_REG_RX_DESCRIPTOR_NUMBER, ETH_RING_SIZE - 1);
+    wr(e, ETH_REG_RX_CONSUME_INDEX, 0);
+    wr(e, ETH_REG_RX_FILTER_CTRL, RX_FILTER_VALUE);
+    wr(e, ETH_REG_INT_CLEAR, INT_CLEAR_ALL);
+    set_bits(e, ETH_REG_COMMAND, COMMAND_RX_ENABLE);
+    set_bits(e, ETH_REG_MAC1, MAC1_RX_ENABLE);
+    set_bits(e, ETH_REG_COMMAND, COMMAND_TX_ENABLE);
+}
+
+static enum eth_status start(struct eth_phy *e);
+
 enum eth_status eth_start(struct eth_phy *e)
 {
-    enum eth_mode first_mode;
     if (e == NULL) return ETH_ERR_INVALID;
+    const enum eth_status st = start(e);
+    e->start_status = (uint8_t)st;
+    return st;
+}
+
+static enum eth_status start(struct eth_phy *e)
+{
+    enum eth_mode first_mode;
 
     set_bits(e, ETH_REG_PCONP, PCONP_EMAC);
     if (rd(e, ETH_REG_MODULE_ID) == MODULE_ID_PIN_WORKAROUND) {
         emit(e, ETH_EVENT_PIN_WORKAROUND, true);
         wr(e, ETH_REG_PINSEL2, PINSEL2_WORKAROUND);
     }
-    e->hal->phy_reset(e->hal->ctx, true);
-    delay(e, ETH_PHY_RESET_PULSE_LOOPS);
-    e->hal->phy_reset(e->hal->ctx, false);
-    delay(e, ETH_PHY_RESET_PULSE_LOOPS);
-
     wr(e, ETH_REG_MAC1, MAC1_RESET_ALL);
     wr(e, ETH_REG_COMMAND, COMMAND_RESET_ALL);
     delay(e, ETH_MAC_RESET_LOOPS);
@@ -337,25 +385,13 @@ enum eth_status eth_start(struct eth_phy *e)
         first_mode = ETH_MODE_AUTO;
     }
     TRY(eth_phy_configure(e, first_mode));
+    TRY(wait_ref_clock(e));   /* eth_phy_configure soft-resets the PHY */
 
     wr(e, ETH_REG_SA0, (uint32_t)e->mac[4] | ((uint32_t)e->mac[5] << 8));
     wr(e, ETH_REG_SA1, (uint32_t)e->mac[2] | ((uint32_t)e->mac[3] << 8));
     wr(e, ETH_REG_SA2, (uint32_t)e->mac[0] | ((uint32_t)e->mac[1] << 8));
 
-    init_rings(e);
-    wr(e, ETH_REG_TX_DESCRIPTOR, (uint32_t)ETH_TX_DESCRIPTORS);
-    wr(e, ETH_REG_TX_STATUS, (uint32_t)ETH_TX_STATUS_ARRAY);
-    wr(e, ETH_REG_TX_DESCRIPTOR_NUMBER, ETH_RING_SIZE - 1);
-    wr(e, ETH_REG_TX_PRODUCE_INDEX, 0);
-    wr(e, ETH_REG_RX_DESCRIPTOR, (uint32_t)ETH_RX_DESCRIPTORS);
-    wr(e, ETH_REG_RX_STATUS, (uint32_t)ETH_RX_STATUS_ARRAY);
-    wr(e, ETH_REG_RX_DESCRIPTOR_NUMBER, ETH_RING_SIZE - 1);
-    wr(e, ETH_REG_RX_CONSUME_INDEX, 0);
-    wr(e, ETH_REG_RX_FILTER_CTRL, RX_FILTER_VALUE);
-    wr(e, ETH_REG_INT_CLEAR, INT_CLEAR_ALL);
-    set_bits(e, ETH_REG_COMMAND, COMMAND_RX_ENABLE);
-    set_bits(e, ETH_REG_MAC1, MAC1_RX_ENABLE);
-    set_bits(e, ETH_REG_COMMAND, COMMAND_TX_ENABLE);
+    datapath_start(e);
     return ETH_OK;
 }
 
@@ -377,6 +413,7 @@ enum eth_status eth_tx_begin(struct eth_phy *e, size_t length, struct eth_tx_slo
     }
     desc = tx_desc(produce);
     slot->buffer = e->hal->mem_read32(e->hal->ctx, desc);
+    e->tx_slot_taken = true;
     slot->next = next;
     slot->length = length;
     slot->written = 0;
@@ -589,13 +626,36 @@ static enum eth_status ksz_decode_link(struct eth_phy *e)
     return ETH_OK;
 }
 
+/* eth_phy_configure with the MAC already running. The link counts as down from here: the PHY starts over, and the MAC is
+ * set for the new speed when the link is decoded again. RX and TX stay stopped unless everything succeeds; eth_link_poll
+ * then repeats the whole step every ETH_REPAIR_POLLS polls. */
+static enum eth_status reconfigure_running(struct eth_phy *e, enum eth_mode mode)
+{
+    clear_bits(e, ETH_REG_COMMAND, COMMAND_TX_ENABLE | COMMAND_RX_ENABLE);
+    clear_bits(e, ETH_REG_MAC1, MAC1_RX_ENABLE);
+    e->link_up = false;
+    e->speed = ETH_SPEED_NONE;
+    e->mdix = false;
+    const bool first_failure = e->fault == ETH_OK;
+    e->fault = eth_phy_configure(e, mode);
+    if (e->fault == ETH_OK)
+        e->fault = wait_ref_clock(e);
+    if (e->fault != ETH_OK) {
+        e->repair_wait = ETH_REPAIR_POLLS;
+        if (first_failure) emit(e, ETH_EVENT_DATAPATH_STOPPED, false);
+        return e->fault;
+    }
+    datapath_start(e);
+    return ETH_OK;
+}
+
 static enum eth_status prefer_countdown(struct eth_phy *e)
 {
     --e->prefer_retries;
     if (e->prefer_retries == 0) {
         emit(e, ETH_EVENT_PREFER_REVERT, false);
-        TRY(eth_phy_configure(e, ETH_MODE_AUTO));
-        e->prefer = ETH_PREFER_SETTLED;
+        e->prefer = ETH_PREFER_SETTLED;   /* first: a failed reconfigure must not count below zero next poll */
+        TRY(reconfigure_running(e, ETH_MODE_AUTO));
     }
     return ETH_OK;
 }
@@ -604,11 +664,10 @@ static enum eth_status prefer_after_link(struct eth_phy *e)
 {
     if (e->prefer == ETH_PREFER_ARMED) {
         if (speed_is_100m(e->speed)) {
-            TRY(eth_phy_configure(e, ETH_MODE_AUTO_PREFER_10M));
-            e->prefer = ETH_PREFER_RENEGOTIATING;
+            e->prefer = ETH_PREFER_RENEGOTIATING;   /* first: a repair goes on from this state */
             e->prefer_retries = ETH_PREFER_RETRIES;
             emit(e, ETH_EVENT_PREFER_RENEGOTIATE, false);
-            return prefer_countdown(e);
+            return reconfigure_running(e, ETH_MODE_AUTO_PREFER_10M);
         }
         if (speed_is_10m(e->speed)) {
             e->prefer_retries = 0;
@@ -695,10 +754,52 @@ static enum eth_status poll_dm_down(struct eth_phy *e, uint16_t status)
     return ETH_OK;
 }
 
+/* A full ring empties within milliseconds. An index outside the ring blocks transmission in the same way. */
+static bool tx_ring_blocked(const struct eth_phy *e)
+{
+    const uint32_t produce = rd(e, ETH_REG_TX_PRODUCE_INDEX), consume = rd(e, ETH_REG_TX_CONSUME_INDEX);
+
+    return produce >= ETH_RING_SIZE || consume >= ETH_RING_SIZE || (produce + 1u) % ETH_RING_SIZE == consume;
+}
+
+/* See eth_link_poll. Without ENET_REF_CLK the reset would not work: the next poll tries again. */
+static void recover_datapaths(struct eth_phy *e)
+{
+    const uint32_t fatal = rd(e, ETH_REG_INT_STATUS) & (INT_RX_OVERRUN | INT_TX_UNDERRUN);
+
+    if (!e->link_up || e->tx_slot_taken || !tx_ring_blocked(e))
+        e->tx_stuck_polls = 0;
+    else if (e->tx_stuck_polls < ETH_TX_STUCK_POLLS)
+        ++e->tx_stuck_polls;
+    e->tx_slot_taken = false;
+    const bool stuck = e->tx_stuck_polls == ETH_TX_STUCK_POLLS;
+    if ((fatal == 0 && !stuck) || !e->hal->ref_clock_running(e->hal->ctx))
+        return;
+    datapath_start(e);
+    e->tx_stuck_polls = 0;
+    if (fatal & INT_RX_OVERRUN) {
+        ++e->counters.rx_fatal;
+        emit(e, ETH_EVENT_RX_FATAL, false);
+    }
+    if (fatal & INT_TX_UNDERRUN) {
+        ++e->counters.tx_fatal;
+        emit(e, ETH_EVENT_TX_FATAL, false);
+    }
+    if (stuck) {
+        ++e->counters.tx_stuck;
+        emit(e, ETH_EVENT_TX_STUCK, false);
+    }
+}
+
 enum eth_status eth_link_poll(struct eth_phy *e)
 {
     uint16_t status;
     if (e == NULL) return ETH_ERR_INVALID;
+    if (e->fault != ETH_OK) {
+        if (--e->repair_wait != 0) return e->fault;
+        return reconfigure_running(e, e->phy_mode);
+    }
+    recover_datapaths(e);
     TRY(read_status(e, &status));
     if (e->link_up) {
         if (status & MII_STATUS_LINK) return ETH_OK;
@@ -731,6 +832,54 @@ void eth_phy_set_event_sink(struct eth_phy *e, void (*event)(void *ctx, const st
     e->event_ctx = ctx;
 }
 
+void eth_diag_report(struct eth_phy *e, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    char text[80];
+    uint16_t bmcr = 0, bmsr = 0, ctrl = 0, ctrl2 = 0;
+
+    (void)fmt_snprintf(text, sizeof text, "eth     %s  link %s %s  id reads %u\n", eth_phy_name(e->phy),
+                       e->link_up ? "up" : "down", e->link_up ? eth_speed_name(e->speed) : "-", (unsigned)e->id_attempts);
+    line(ctx, text);
+    if (e->fault != ETH_OK) {
+        (void)fmt_snprintf(text, sizeof text, "eth     rx/tx stopped, status %u, retrying\n", (unsigned)e->fault);
+        line(ctx, text);
+    }
+    if (!e->hal->ref_clock_running(e->hal->ctx)) {
+        line(ctx, "eth     ref clock stopped\n");
+        return;
+    }
+    line(ctx, "eth     ref clock running\n");
+    (void)fmt_snprintf(text, sizeof text, "mac     mac1 %04x  mac2 %04x  supp %04x\n", (unsigned)rd(e, ETH_REG_MAC1),
+                       (unsigned)rd(e, ETH_REG_MAC2), (unsigned)rd(e, ETH_REG_SUPP));
+    line(ctx, text);
+    (void)fmt_snprintf(text, sizeof text, "mac     command %04x  status %x  intstatus %04x\n",
+                       (unsigned)rd(e, ETH_REG_COMMAND), (unsigned)rd(e, ETH_REG_STATUS),
+                       (unsigned)rd(e, ETH_REG_INT_STATUS));
+    line(ctx, text);
+    (void)fmt_snprintf(text, sizeof text, "mac     rsv %08x\n", (unsigned)rd(e, ETH_REG_RSV));
+    line(ctx, text);
+    (void)fmt_snprintf(text, sizeof text, "ring    rx produce %u consume %u  tx produce %u consume %u\n",
+                       (unsigned)rd(e, ETH_REG_RX_PRODUCE_INDEX), (unsigned)rd(e, ETH_REG_RX_CONSUME_INDEX),
+                       (unsigned)rd(e, ETH_REG_TX_PRODUCE_INDEX), (unsigned)rd(e, ETH_REG_TX_CONSUME_INDEX));
+    line(ctx, text);
+    if (eth_mdio_read(e, MII_CONTROL, &bmcr) == ETH_OK && eth_mdio_read(e, MII_STATUS, &bmsr) == ETH_OK &&
+        eth_mdio_read(e, is_ksz(e) ? MII_KSZ_CTRL1 : MII_DM_SPEED, &ctrl) == ETH_OK &&
+        (!is_ksz(e) || eth_mdio_read(e, MII_KSZ_CTRL2, &ctrl2) == ETH_OK))   /* the KSZ8041NL reports its mode here */
+        (void)fmt_snprintf(text, sizeof text, is_ksz(e) ? "phy     reg00 %04x  reg01 %04x  reg1e %04x  reg1f %04x\n"
+                                             : "phy     reg00 %04x  reg01 %04x  reg11 %04x\n",
+                           (unsigned)bmcr, (unsigned)bmsr, (unsigned)ctrl, (unsigned)ctrl2);
+    else
+        (void)fmt_snprintf(text, sizeof text, "phy     no answer\n");
+    line(ctx, text);
+    (void)fmt_snprintf(text, sizeof text, "errors  rx full %u  overrun %u  crc %u  tx dropped %u\n",
+                       (unsigned)e->counters.rx_ring_full, (unsigned)e->counters.rx_overrun,
+                       (unsigned)e->counters.rx_crc, (unsigned)e->counters.tx_dropped);
+    line(ctx, text);
+    (void)fmt_snprintf(text, sizeof text, "resets  rx overrun %u  tx underrun %u  tx stuck %u\n",
+                       (unsigned)e->counters.rx_fatal, (unsigned)e->counters.tx_fatal, (unsigned)e->counters.tx_stuck);
+    line(ctx, text);
+}
+
 void eth_event_text(const struct eth_event *ev, char *buf, size_t cap)
 {
     if (cap == 0)
@@ -742,6 +891,10 @@ void eth_event_text(const struct eth_event *ev, char *buf, size_t cap)
         else
             (void)fmt_snprintf(buf, cap, "eth: PHY is %s", eth_phy_name(ev->phy));
         return;
+    case ETH_EVENT_DATAPATH_STOPPED: (void)fmt_snprintf(buf, cap, "eth: PHY reconfigure failed, rx/tx stopped"); return;
+    case ETH_EVENT_RX_FATAL: (void)fmt_snprintf(buf, cap, "eth: receive overrun, rx/tx reset"); return;
+    case ETH_EVENT_TX_FATAL: (void)fmt_snprintf(buf, cap, "eth: transmit underrun, rx/tx reset"); return;
+    case ETH_EVENT_TX_STUCK: (void)fmt_snprintf(buf, cap, "eth: transmitter stuck, rx/tx reset"); return;
     case ETH_EVENT_PIN_WORKAROUND: (void)fmt_snprintf(buf, cap, "eth: early chip revision, EMAC pin workaround on"); return;
     case ETH_EVENT_LINK_LOST: (void)fmt_snprintf(buf, cap, "eth: link down"); return;
     case ETH_EVENT_PHY_ID_RETRIED: (void)fmt_snprintf(buf, cap, "eth: PHY ID took %u reads", (unsigned)ev->attempts); return;

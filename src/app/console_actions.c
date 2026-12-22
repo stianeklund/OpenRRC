@@ -660,12 +660,19 @@ static size_t prompt_line(struct console_actions *c, const char *label, char *ou
     return read_line(c, out, cap);
 }
 
+static void emit_line(void *ctx, const char *text) { emit(ctx, text); }
+
 static void sys_network_info(struct console_actions *c)
 {
     char text[NETWORK_REPORT_MAX];
 
     if (network_report_format(c->app, text, sizeof text))
         emit(c, text);
+    if (c->app->eth_running)
+        eth_diag_report(&c->app->eth, emit_line, c);
+    else
+        emitf(c, "eth     not started  status %u  mdio 0x%03x\n", (unsigned)c->app->eth.start_status,
+              (unsigned)c->app->eth.mdio_fail);
 }
 
 /* Completion callback of the console STUN test, as in v2.95. */

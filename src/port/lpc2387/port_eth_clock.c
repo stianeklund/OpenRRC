@@ -34,6 +34,11 @@ static bool wait_for(bool level)
     return false;
 }
 
+bool port_eth_ref_clock_toggles(void)
+{
+    return wait_for(false) && wait_for(true);
+}
+
 bool port_eth_ref_clock_running(uint8_t hw_rev)
 {
     if (hw_rev <= REV_NO_LED_BOARD_MAX) {
@@ -43,5 +48,5 @@ bool port_eth_ref_clock_running(uint8_t hw_rev)
     spin(RESET_LOW_LOOPS);
     gpio_set(PHY_RESET_PORT, PHY_RESET_BIT);
     spin(RESET_SETTLE_LOOPS);
-    return wait_for(false) && wait_for(true);
+    return port_eth_ref_clock_toggles();
 }

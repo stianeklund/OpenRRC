@@ -19,8 +19,10 @@ struct fake {
     size_t write_count;
     bool led;
     int led_changes;
-    int reset_edges[4];
-    int reset_edge_count;
+    bool clock_stopped;
+    unsigned clock_checks;
+    unsigned datapath_resets;   /* Command writes with TxReset and RxReset */
+    uint32_t mac1_resets;       /* every MAC1 reset bit ever written */
     uint32_t delays;
     struct eth_event events[16];
     size_t event_count;
@@ -59,6 +61,15 @@ static void f_write(void *c, enum eth_reg r, uint32_t v)
         f->phy[reg] = (uint16_t)v;
         return;
     }
+    if (r == ETH_REG_COMMAND) {
+        if ((v & 0x38u) == 0x30u)   /* not the full reset, which also has RegReset */
+            ++f->datapath_resets;
+        v &= ~0x38u;   /* the reset bits clear themselves */
+    }
+    if (r == ETH_REG_INT_CLEAR)
+        f->regs[ETH_REG_INT_STATUS] &= ~v;
+    if (r == ETH_REG_MAC1)
+        f->mac1_resets |= v & 0xcf00u;
     f->regs[r] = v;
 }
 
@@ -88,10 +99,11 @@ static void f_mw(void *c, uint32_t a, const uint8_t *s, size_t n)
     struct fake *f = c;
     if (in_ram(f, a, n)) memcpy(&f->ram[a - ETH_RAM_BASE], s, n);
 }
-static void f_reset(void *c, bool asserted)
+static bool f_clock(void *c)
 {
     struct fake *f = c;
-    if (f->reset_edge_count < 4) f->reset_edges[f->reset_edge_count++] = asserted ? 1 : 0;
+    ++f->clock_checks;
+    return !f->clock_stopped;
 }
 static void f_led(void *c, bool on)
 {
@@ -107,7 +119,7 @@ static void f_event(void *c, const struct eth_event *ev)
 }
 
 static const struct eth_hal hal = {
-    NULL, f_read, f_write, f_m32, f_w32, f_mr, f_mw, f_reset, f_led, f_delay};
+    NULL, f_read, f_write, f_m32, f_w32, f_mr, f_mw, f_clock, f_led, f_delay};
 
 static const uint8_t mac[6] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55};
 
@@ -283,12 +295,12 @@ static void configure_modes(void)
     }
     CHECK_EQ_INT(0x77, r.f.regs[ETH_REG_MAC2]);
 
-    /* Forced full -> half keeps the Command full-duplex bit (it is only ORed in, never cleared). */
+    /* Full -> half clears the Command full-duplex bit. */
     rig_init_phy(&r, ETH_PHY_DM9161A, ETH_MODE_AUTO, 0);
     (void)eth_phy_configure(&r.e, ETH_MODE_100_FULL);
     (void)eth_phy_configure(&r.e, ETH_MODE_10_HALF);
     CHECK_EQ_INT(0x30, r.f.regs[ETH_REG_MAC2]);
-    CHECK_EQ_INT(0x200 | 0x640 | 0x240, r.f.regs[ETH_REG_COMMAND]);
+    CHECK_EQ_INT(0x200 | 0x240, r.f.regs[ETH_REG_COMMAND]);
     CHECK_EQ_INT(0x000, r.f.regs[ETH_REG_SUPP]); /* cleared by the half-speed path */
 
     /* Power-down toggles only MII control bit 11. */
@@ -311,9 +323,9 @@ static void start_sequence(void)
     CHECK_EQ_INT(ETH_OK, eth_start(&r.e));
     CHECK_EQ_INT(0x40000001, r.f.regs[ETH_REG_PCONP]);
     CHECK_EQ_INT(0, r.f.regs[ETH_REG_PINSEL2]); /* no workaround */
-    CHECK_EQ_INT(2, r.f.reset_edge_count);
-    CHECK_EQ_INT(1, r.f.reset_edges[0]);
-    CHECK_EQ_INT(0, r.f.reset_edges[1]);
+    CHECK(r.f.clock_checks >= 1);          /* after the PHY soft reset */
+    CHECK_EQ_INT(1, r.f.datapath_resets);
+    CHECK_EQ_INT(0xcf00, r.f.mac1_resets);
     CHECK_EQ_INT(0, r.f.regs[ETH_REG_MAC1] & ~1u);
     CHECK_EQ_INT(0xc12, r.f.regs[ETH_REG_IPGR]);
     CHECK_EQ_INT(0x370f, r.f.regs[ETH_REG_CLRT]);
@@ -331,8 +343,7 @@ static void start_sequence(void)
     CHECK_EQ_INT(0, r.f.regs[ETH_REG_RX_CONSUME_INDEX]);
     CHECK_EQ_INT(0x22, r.f.regs[ETH_REG_RX_FILTER_CTRL]);
     CHECK_EQ_INT(0xffff, r.f.regs[ETH_REG_INT_CLEAR]);
-    /* The fake never self-clears the 0x38 reset bits written by the MAC reset. */
-    CHECK_EQ_INT(0x38 | 0x200 | 1 | 2, r.f.regs[ETH_REG_COMMAND]);
+    CHECK_EQ_INT(0x200 | 1 | 2, r.f.regs[ETH_REG_COMMAND]);
     CHECK_EQ_INT(1, r.f.regs[ETH_REG_MAC1]);
     CHECK_EQ_INT(ETH_PREFER_IDLE, r.e.prefer);
     CHECK_EQ_INT(0, r.f.bad_mem);
@@ -783,16 +794,17 @@ static void prefer_10m(void)
     ksz_up(&r, 0x0006, 0);
     (void)eth_link_poll(&r.e);
     CHECK_EQ_INT(ETH_PREFER_RENEGOTIATING, r.e.prefer);
-    CHECK_EQ_INT(4, r.e.prefer_retries);
+    CHECK_EQ_INT(5, r.e.prefer_retries);
     CHECK(eth_prefer_pending(&r.e));
-    CHECK(r.e.link_up); /* still flagged up during the renegotiation poll */
+    CHECK(!r.e.link_up); /* the PHY starts over: down until the new link is decoded */
+    CHECK_EQ_INT(ETH_SPEED_NONE, r.e.speed);
     {
         const struct mdio_write w[] = {{0, 0x8000}, {4, 0x0061}, {0, 0x1200}};
         check_writes(&r, w, 3);
     }
-    CHECK_EQ_INT(ETH_EVENT_PREFER_RENEGOTIATE, r.f.events[1].kind);
+    CHECK_EQ_INT(ETH_EVENT_PREFER_RENEGOTIATE, r.f.events[0].kind);
 
-    /* Link drops while renegotiating: no autoneg restart, link flag stays down. */
+    /* No link while renegotiating: no autoneg restart, link flag stays down. */
     clear_log(&r);
     r.f.phy[1] = 0x0000;
     (void)eth_link_poll(&r.e);
@@ -800,7 +812,7 @@ static void prefer_10m(void)
     CHECK_EQ_INT(0, r.f.write_count);
     CHECK_EQ_INT(ETH_PREFER_RENEGOTIATING, r.e.prefer);
 
-    /* Down polls count the retries; the fourth failed poll after the link loss reverts to plain auto. */
+    /* Down polls count the retries; the fifth poll after the renegotiation reverts to plain auto. */
     for (n = 0; n < 3; ++n) (void)eth_link_poll(&r.e);
     CHECK_EQ_INT(1, r.e.prefer_retries);
     clear_log(&r);
@@ -818,10 +830,10 @@ static void prefer_10m(void)
     (void)eth_start(&r.e);
     ksz_up(&r, 0x0006, 0);
     (void)eth_link_poll(&r.e);
-    r.e.link_up = false; /* link flag lost between polls */
     ksz_up(&r, 0x0005, 0);
     clear_log(&r);
-    (void)eth_link_poll(&r.e);
+    (void)eth_link_poll(&r.e);   /* back within one poll: decoded again, MAC at 10 Mbit */
+    CHECK_EQ_INT(0, r.f.regs[ETH_REG_SUPP]);
     CHECK_EQ_INT(ETH_PREFER_SETTLED, r.e.prefer);
     CHECK_EQ_INT(0, r.e.prefer_retries);
     CHECK_EQ_INT(ETH_SPEED_10_FULL, r.e.speed);
@@ -840,7 +852,7 @@ static void prefer_10m(void)
     ksz_up(&r, 0x0006, 0);
     (void)eth_link_poll(&r.e);
     CHECK_EQ_INT(ETH_PREFER_RENEGOTIATING, r.e.prefer);
-    CHECK_EQ_INT(4, r.e.prefer_retries);
+    CHECK_EQ_INT(5, r.e.prefer_retries);
     r.f.phy[1] = 0x0000;
     (void)eth_link_poll(&r.e);                     /* drop while renegotiating */
     CHECK_EQ_INT(4, r.e.prefer_retries);
@@ -1043,6 +1055,254 @@ static void identify_retries(void)
     CHECK_EQ_INT(ETH_PHY_KSZ8081RNA, r.e.phy);
 }
 
+/* ---- reference clock and diagnostics ---- */
+
+struct text { char s[1024]; size_t n; };
+
+static void collect(void *ctx, const char *line)
+{
+    struct text *t = ctx;
+    const size_t len = strlen(line);
+    if (t->n + len < sizeof t->s) {
+        memcpy(t->s + t->n, line, len + 1);
+        t->n += len;
+    }
+}
+
+static void start_without_ref_clock(void)
+{
+    struct rig r;
+    rig_init_phy(&r, ETH_PHY_KSZ8081RNA, ETH_MODE_AUTO, 0);
+    r.f.clock_stopped = true;
+    CHECK_EQ_INT(ETH_ERR_NO_CLOCK, eth_start(&r.e));
+    CHECK_EQ_INT(ETH_ERR_NO_CLOCK, r.e.start_status);
+    CHECK_EQ_INT(ETH_CLOCK_WAIT_ATTEMPTS, r.f.clock_checks);
+    CHECK_EQ_INT(0, r.f.datapath_resets);
+    CHECK_EQ_INT(0, r.f.regs[ETH_REG_MAC1] & 1u);   /* receive never enabled */
+}
+
+static void diag_report(void)
+{
+    struct rig r;
+    struct text t = {0};
+
+    rig_init_phy(&r, ETH_PHY_KSZ8081RNA, ETH_MODE_AUTO, 0);
+    CHECK_EQ_INT(ETH_OK, eth_start(&r.e));
+    r.f.regs[ETH_REG_INT_STATUS] = 0x11;
+    r.f.regs[ETH_REG_RX_PRODUCE_INDEX] = 3;
+    const uint32_t command = r.f.regs[ETH_REG_COMMAND];
+    eth_diag_report(&r.e, collect, &t);
+    CHECK(strstr(t.s, "eth     KSZ8081RNA  link down -") != NULL);
+    CHECK(strstr(t.s, "ref clock running") != NULL);
+    CHECK(strstr(t.s, "intstatus 0011") != NULL);
+    CHECK(strstr(t.s, "rx produce 3 consume 0") != NULL);
+    CHECK(strstr(t.s, "phy     reg00 ") != NULL);
+    CHECK(strstr(t.s, "resets  rx overrun 0  tx underrun 0  tx stuck 0\n") != NULL);
+    CHECK_EQ_INT(command, r.f.regs[ETH_REG_COMMAND]);
+
+    r.f.clock_stopped = true;
+    t.n = 0;
+    eth_diag_report(&r.e, collect, &t);
+    CHECK(strstr(t.s, "ref clock stopped") != NULL);
+    CHECK(strstr(t.s, "mac ") == NULL);
+}
+
+static void prefer_resets_the_datapaths(void)
+{
+    struct rig r;
+    rig_init_phy(&r, ETH_PHY_KSZ8081RNA, ETH_MODE_AUTO_PREFER_10M, 0);
+    CHECK_EQ_INT(ETH_OK, eth_start(&r.e));
+    CHECK_EQ_INT(1, r.f.datapath_resets);
+    r.f.phy[1] = 0x0024;    /* link and autonegotiation complete */
+    r.f.phy[0x1e] = 6;      /* 100 Mbit full duplex: renegotiate for 10 */
+    r.f.regs[ETH_REG_RX_CONSUME_INDEX] = 2;
+    CHECK_EQ_INT(ETH_OK, eth_link_poll(&r.e));
+    CHECK_EQ_INT(ETH_PREFER_RENEGOTIATING, r.e.prefer);
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+    CHECK_EQ_INT(0, r.f.regs[ETH_REG_RX_CONSUME_INDEX]);
+    CHECK_EQ_INT(1, r.f.regs[ETH_REG_MAC1]);
+}
+
+static size_t count_events(const struct fake *f, enum eth_event_kind kind)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < f->event_count; ++i)
+        n += f->events[i].kind == kind;
+    return n;
+}
+
+/* A failed reconfigure leaves RX and TX stopped and says so once; every ETH_REPAIR_POLLS polls the whole step runs again,
+ * the PHY part included. */
+static void failed_reconfigure_is_repaired(void)
+{
+    struct rig r;
+    rig_init_phy(&r, ETH_PHY_KSZ8081RNA, ETH_MODE_AUTO_PREFER_10M, 0);
+    CHECK_EQ_INT(ETH_OK, eth_start(&r.e));
+    ksz_up(&r, 0x0006, 0);
+    r.f.clock_stopped = true;
+    clear_log(&r);
+    CHECK_EQ_INT(ETH_ERR_NO_CLOCK, eth_link_poll(&r.e));
+    CHECK_EQ_INT(ETH_ERR_NO_CLOCK, r.e.fault);
+    CHECK(!r.e.link_up);
+    CHECK_EQ_INT(0, r.f.regs[ETH_REG_COMMAND] & 3u);
+    CHECK_EQ_INT(0, r.f.regs[ETH_REG_MAC1] & 1u);
+    CHECK_EQ_INT(1, count_events(&r.f, ETH_EVENT_DATAPATH_STOPPED));
+
+    /* Waiting polls touch nothing; the attempt fails again without another line. */
+    r.f.write_count = 0;
+    for (int n = 1; n < ETH_REPAIR_POLLS; ++n)
+        CHECK_EQ_INT(ETH_ERR_NO_CLOCK, eth_link_poll(&r.e));
+    CHECK_EQ_INT(0, r.f.write_count);
+    CHECK_EQ_INT(ETH_ERR_NO_CLOCK, eth_link_poll(&r.e));
+    CHECK(r.f.write_count != 0);
+    CHECK_EQ_INT(1, count_events(&r.f, ETH_EVENT_DATAPATH_STOPPED));
+    CHECK_EQ_INT(1, r.f.datapath_resets);
+    CHECK_EQ_INT(ETH_PREFER_RETRIES, r.e.prefer_retries);   /* no retry spent while stopped */
+
+    r.f.clock_stopped = false;
+    for (int n = 1; n < ETH_REPAIR_POLLS; ++n)
+        (void)eth_link_poll(&r.e);
+    clear_log(&r);
+    CHECK_EQ_INT(ETH_OK, eth_link_poll(&r.e));
+    {
+        const struct mdio_write w[] = {{0, 0x8000}, {4, 0x0061}, {0, 0x1200}};
+        check_writes(&r, w, 3);
+    }
+    CHECK_EQ_INT(ETH_OK, r.e.fault);
+    CHECK_EQ_INT(ETH_PREFER_RENEGOTIATING, r.e.prefer);
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+    CHECK_EQ_INT(3, r.f.regs[ETH_REG_COMMAND] & 3u);
+    CHECK_EQ_INT(1, r.f.regs[ETH_REG_MAC1] & 1u);
+}
+
+/* The PHY setup itself fails while going back to plain autonegotiation: the repair sets the full advertisement. */
+static void failed_phy_setup_is_repeated(void)
+{
+    struct rig r;
+    struct text t = {0};
+    rig_init_phy(&r, ETH_PHY_KSZ8081RNA, ETH_MODE_AUTO_PREFER_10M, 0);
+    CHECK_EQ_INT(ETH_OK, eth_start(&r.e));
+    ksz_up(&r, 0x0006, 0);
+    CHECK_EQ_INT(ETH_OK, eth_link_poll(&r.e));
+    r.f.phy[1] = 0;
+    for (int n = 1; n < ETH_PREFER_RETRIES; ++n)
+        (void)eth_link_poll(&r.e);
+    const uint16_t id1 = r.f.phy[2];
+    r.f.phy[2] = 0xffff;
+    CHECK_EQ_INT(ETH_ERR_NO_PHY, eth_link_poll(&r.e));
+    CHECK_EQ_INT(ETH_PREFER_SETTLED, r.e.prefer);
+    CHECK_EQ_INT(ETH_ERR_NO_PHY, r.e.fault);
+    eth_diag_report(&r.e, collect, &t);
+    CHECK(strstr(t.s, "rx/tx stopped, status 3") != NULL);
+
+    r.f.phy[2] = id1;
+    for (int n = 1; n < ETH_REPAIR_POLLS; ++n)
+        (void)eth_link_poll(&r.e);
+    clear_log(&r);
+    CHECK_EQ_INT(ETH_OK, eth_link_poll(&r.e));
+    {
+        const struct mdio_write w[] = {{0, 0x8000}, {4, 0x01e1}, {0, 0x1200}};
+        check_writes(&r, w, 3);
+    }
+    CHECK_EQ_INT(ETH_OK, r.e.fault);
+}
+
+static void rig_linked(struct rig *r)
+{
+    rig_init_phy(r, ETH_PHY_KSZ8081RNA, ETH_MODE_AUTO, 0);
+    CHECK_EQ_INT(ETH_OK, eth_start(&r->e));
+    ksz_up(r, 0x0006, 0);
+    CHECK_EQ_INT(ETH_OK, eth_link_poll(&r->e));
+    CHECK(r->e.link_up);
+    clear_log(r);
+}
+
+/* Fatal errors in IntStatus: one reset of both datapaths each time, counted and logged. The other bits do nothing. */
+static void fatal_errors_reset_the_datapaths(void)
+{
+    struct rig r;
+    char text[64];
+
+    rig_linked(&r);
+    r.f.regs[ETH_REG_INT_STATUS] = 0xffffu & ~0x11u;
+    (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(1, r.f.datapath_resets);
+
+    r.f.regs[ETH_REG_INT_STATUS] = 0x01;
+    r.f.regs[ETH_REG_RX_CONSUME_INDEX] = 2;
+    CHECK_EQ_INT(ETH_OK, eth_link_poll(&r.e));
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+    CHECK_EQ_INT(0, r.f.regs[ETH_REG_RX_CONSUME_INDEX]);
+    CHECK_EQ_INT(1, r.e.counters.rx_fatal);
+    CHECK_EQ_INT(ETH_EVENT_RX_FATAL, r.f.events[0].kind);
+    eth_event_text(&r.f.events[0], text, sizeof text);
+    CHECK_EQ_STR("eth: receive overrun, rx/tx reset", text);
+    CHECK(r.e.link_up);                                   /* the link itself is not touched */
+    CHECK_EQ_INT(0x31, r.f.regs[ETH_REG_MAC2]);
+    CHECK_EQ_INT(0x640 | 3, r.f.regs[ETH_REG_COMMAND]);
+    (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+
+    /* Without the clock the reset waits; the error is still there on the next poll. */
+    r.f.regs[ETH_REG_INT_STATUS] = 0x10;
+    r.f.clock_stopped = true;
+    (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+    CHECK_EQ_INT(0, r.e.counters.tx_fatal);
+    r.f.clock_stopped = false;
+    (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(3, r.f.datapath_resets);
+    CHECK_EQ_INT(1, r.e.counters.tx_fatal);
+    CHECK_EQ_INT(ETH_EVENT_TX_FATAL, r.f.events[1].kind);
+}
+
+static bool send_one(struct rig *r)
+{
+    static const uint8_t frame[60];
+    bool queued = false;
+    CHECK_EQ_INT(ETH_OK, eth_tx_frame(&r->e, frame, sizeof frame, &queued));
+    return queued;
+}
+
+static void stuck_transmitter_is_reset(void)
+{
+    struct rig r;
+
+    /* The fake never moves TxConsumeIndex: three frames fill the ring. */
+    rig_linked(&r);
+    for (int n = 0; n < 3; ++n)
+        CHECK(send_one(&r));
+    CHECK(!send_one(&r));
+    (void)eth_link_poll(&r.e);                            /* frames were taken in this second */
+    (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(1, r.f.datapath_resets);
+    (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+    CHECK_EQ_INT(1, r.e.counters.tx_stuck);
+    CHECK_EQ_INT(ETH_EVENT_TX_STUCK, r.f.events[0].kind);
+    CHECK(send_one(&r));
+
+    /* Some chip revisions report the first frame after a reset as pending until the second one is sent: not stuck. */
+    for (int n = 0; n < 10; ++n)
+        (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+
+    /* Busy, but moving: the ring is full at every poll and still takes frames in between. */
+    for (int n = 0; n < 10; ++n) {
+        r.f.regs[ETH_REG_TX_CONSUME_INDEX] = r.f.regs[ETH_REG_TX_PRODUCE_INDEX];
+        while (send_one(&r)) {
+        }
+        (void)eth_link_poll(&r.e);
+    }
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+
+    /* No verdict while the link is down. */
+    r.f.phy[1] = 0;
+    for (int n = 0; n < 10; ++n)
+        (void)eth_link_poll(&r.e);
+    CHECK_EQ_INT(2, r.f.datapath_resets);
+}
+
 int main(void)
 {
     RUN(debug_flag_starts_on_and_name_reidentifies);
@@ -1060,5 +1320,12 @@ int main(void)
     RUN(link_ksz_forced);
     RUN(prefer_10m);
     RUN(identify_retries);
+    RUN(start_without_ref_clock);
+    RUN(diag_report);
+    RUN(prefer_resets_the_datapaths);
+    RUN(failed_reconfigure_is_repaired);
+    RUN(failed_phy_setup_is_repeated);
+    RUN(fatal_errors_reset_the_datapaths);
+    RUN(stuck_transmitter_is_reset);
     return test_report("ethernet_phy");
 }

@@ -538,6 +538,7 @@ static void test_sys_network_info_prints_the_report(void)
     type(&r, "s8");
     CHECK(strstr(r.out, "ip      : 10.0.0.5\r\n") != NULL);
     CHECK(strstr(r.out, "netmask : 255.255.255.0\r\n") != NULL);
+    CHECK(strstr(r.out, "eth     not started  status 0  mdio 0x000\r\n") != NULL);
 }
 
 static void test_sys_stun_test_queues_a_test_of_the_sip_port(void)

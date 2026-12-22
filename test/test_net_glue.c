@@ -37,7 +37,7 @@ static uint32_t e_m32(void *c, uint32_t a)
 static void e_w32(void *c, uint32_t a, uint32_t v) { memcpy(&((struct fake *)c)->ram[a - ETH_RAM_BASE], &v, 4); }
 static void e_mr(void *c, uint32_t a, uint8_t *d, size_t n) { memcpy(d, &((struct fake *)c)->ram[a - ETH_RAM_BASE], n); }
 static void e_mw(void *c, uint32_t a, const uint8_t *s, size_t n) { memcpy(&((struct fake *)c)->ram[a - ETH_RAM_BASE], s, n); }
-static void e_reset(void *c, bool a) { (void)c; (void)a; }
+static bool e_clock(void *c) { (void)c; return true; }
 static void e_led(void *c, bool a) { (void)c; (void)a; }
 static void e_delay(void *c, uint32_t n) { (void)c; (void)n; }
 
@@ -122,7 +122,7 @@ static void rig_init(struct rig *r, bool with_stack)
     struct net_glue_env env;
 
     memset(r, 0, sizeof *r);
-    r->hal = (struct eth_hal){ &r->f, e_read, e_write, e_m32, e_w32, e_mr, e_mw, e_reset, e_led, e_delay };
+    r->hal = (struct eth_hal){ &r->f, e_read, e_write, e_m32, e_w32, e_mr, e_mw, e_clock, e_led, e_delay };
     r->eth.hal = &r->hal;
     r->eth.phy = ETH_PHY_KSZ8041NL;
     r->eth.link_up = true;

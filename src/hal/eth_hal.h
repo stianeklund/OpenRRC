@@ -41,6 +41,9 @@ enum eth_reg {
     ETH_REG_RX_CONSUME_INDEX,
     ETH_REG_RX_FILTER_CTRL,
     ETH_REG_INT_CLEAR,
+    ETH_REG_INT_STATUS,
+    ETH_REG_STATUS,         /* diagnostics only, as is the next one */
+    ETH_REG_RSV,
     ETH_REG_COUNT
 };
 
@@ -53,8 +56,8 @@ struct eth_hal {
     void (*mem_write32)(void *ctx, uint32_t addr, uint32_t value);
     void (*mem_read)(void *ctx, uint32_t addr, uint8_t *dst, size_t len);
     void (*mem_write)(void *ctx, uint32_t addr, const uint8_t *src, size_t len);
-    /* PHY reset line (driven low while asserted). */
-    void (*phy_reset)(void *ctx, bool asserted);
+    /* True when ENET_REF_CLK is seen to toggle. Drives no pin. */
+    bool (*ref_clock_running)(void *ctx);
     /* 100 Mbit indicator (active-low pin): on == pin driven low. */
     void (*speed_led)(void *ctx, bool on);
     /* Busy-wait of roughly `loops` firmware loop iterations (a few CPU cycles each). */
