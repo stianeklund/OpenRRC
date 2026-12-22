@@ -139,8 +139,8 @@ To go back to the vendor firmware, install its `.img` file the same way, with XM
   provider refuses an update, the unit waits for the check interval before it tries again. You can keep up to three DDNS setups on
   the unit and switch between them, so you can try another provider without losing the settings that work. A full
   backup holds all of them. Account names and
-  passwords are never written to the log. Please note that updates are sent over HTTP without encryption, and that we have
-  not tested these providers with real accounts.
+  passwords are never written to the log. DuckDNS has been tested with a real account; RemoteRig,
+  No-IP, and Dynu have not. Please note that updates are sent over HTTP without encryption.
 - **Full backup.** The **Backup & firmware** page offers two files. The **full backup** holds the settings of the current profile
   plus the OpenRRC options and the saved DDNS setups; only OpenRRC versions with this feature can import it. The **v2.95 settings
   file** (`/exportBin`) holds the settings alone and also works with stock firmware. The import takes either file, and a checkbox
