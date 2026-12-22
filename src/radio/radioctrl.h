@@ -193,6 +193,8 @@ struct radioctrl {
     uint8_t peer_ip[4];
     bool peer_known;
     uint8_t resolve_ttl;        /* 0 none, 0xff failed, else seconds left */
+    uint8_t resolve_retry;      /* seconds since the lookup failed */
+    uint8_t send_failures;      /* datagrams in a row the stack did not take */
     bool opened;                /* radio socket exists */
     bool switch_open;           /* antenna-switch socket exists */
     uint8_t comm_lost_led;      /* status.htm "Last link error": 0 none, 1 communication timeout (tick), 2 mode error */
@@ -246,6 +248,8 @@ void radioctrl_send_timed(struct radioctrl *rc, const uint8_t ev[8]);
 bool radioctrl_switch_send(struct radioctrl *rc, const uint8_t *data, size_t len, enum radioctrl_hdr hdr);
 /* Set the peer (radio) IPv4 address. */
 void radioctrl_set_peer(struct radioctrl *rc, const uint8_t ip[4]);
+/* A call is up and `ip` is its other end. The port does not count: a NAT router may change it. */
+bool radioctrl_from_peer(const struct radioctrl *rc, const uint8_t ip[4]);
 
 /* ---- rx ---- */
 /* Control channel datagram from `src_port` (the udp rx front end minus the CAT parser).

@@ -189,7 +189,8 @@ void modes_d_tick_1ms(struct modes_d *m)
 bool modes_d_ft857_put(struct modes_d *m, const uint8_t *data, size_t len)
 {
     struct modes_d_ft857_queue *q = &m->queue;
-    if (q->count > 15) {
+    /* A full queue refuses a new frame; the waiting ones are kept (deviation from v2.95). */
+    if (q->count >= MODES_D_FT857_SLOTS) {
         warn(m, "FT-857 send queue full");
         return false;
     }

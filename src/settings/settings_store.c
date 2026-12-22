@@ -216,160 +216,104 @@ bool settings_store_save(struct settings_store *st, struct settings *s, bool sta
 
 /* ---- load ----------------------------------------------------------------------------------- */
 
-/* The backup copy is read into `s` and probed; `s` is restored by the
- * caller re-reading the primary record. */
-struct identity_state {
-    uint16_t calc[4];
-    uint16_t stored[4];
+static bool read_image(struct settings_store *st, uint32_t addr, struct settings *s)
+{
+    return flash_read(st, addr, s->raw, SETTINGS_IMAGE_SIZE);
+}
+
+struct identity_item {
+    uint16_t off;
+    uint16_t crc_off;
+    uint8_t len;
+    bool zero_is_bad;
+    uint8_t mask;           /* enum settings_identity */
+    const char *lost_text;
 };
 
-static bool all_zero(const uint8_t *p, size_t n)
+enum { IDENTITY_LEN_MAX = 6 };
+
+static const struct identity_item identity_items[] = {
+    {settings_off_serial, settings_off_serial_crc, 4, true, SETTINGS_IDENTITY_SERIAL,
+     "settings: serial number CRC is bad, trying the backup: "},
+    {settings_off_mac, settings_off_mac_crc, 6, true, SETTINGS_IDENTITY_MAC,
+     "settings: MAC address CRC is bad, trying the backup: "},
+    {settings_off_product_id, settings_off_product_id_crc, 4, false, SETTINGS_IDENTITY_PRODUCT_ID,
+     "settings: product ID CRC is bad, trying the backup: "},
+    {settings_off_device_type, settings_off_device_type_crc, 1, false, SETTINGS_IDENTITY_DEVICE_TYPE,
+     "settings: device type CRC is bad, trying the backup: "},
+};
+
+static bool identity_ok(const struct identity_item *it, const uint8_t *value, uint16_t crc)
 {
-    for (size_t i = 0; i < n; ++i) {
-        if (p[i] != 0) {
+    bool zero = true;
+
+    for (size_t i = 0; i < it->len; ++i) {
+        zero = zero && value[i] == 0;
+    }
+    return settings_crc16(value, it->len) == crc && !(zero && it->zero_is_bad);
+}
+
+/* Replaces bad identity items of `s` by those of the backup record, in RAM only: the caller decides whether the result is
+ * worth saving. False on a flash error. */
+static bool recover_identity(struct settings_store *st, struct settings *s, uint32_t backup, struct settings_load_report *r,
+                             bool *changed)
+{
+    for (size_t i = 0; i < sizeof identity_items / sizeof identity_items[0]; ++i) {
+        const struct identity_item *it = &identity_items[i];
+        uint8_t value[IDENTITY_LEN_MAX];
+        uint8_t crc[2];
+
+        if (identity_ok(it, &s->raw[it->off], le16(&s->raw[it->crc_off]))) {
+            continue;
+        }
+        say(st, it->lost_text);
+        if (!flash_read(st, backup + it->off, value, it->len) || !flash_read(st, backup + it->crc_off, crc, sizeof crc)) {
+            return false;
+        }
+        if (identity_ok(it, value, le16(crc))) {
+            memcpy(&s->raw[it->off], value, it->len);
+            memcpy(&s->raw[it->crc_off], crc, sizeof crc);
+            r->identity_recovered |= it->mask;
+            *changed = true;
+            say(st, "restored\n");
+            continue;
+        }
+        say(st, "no usable copy\n");
+        r->identity_lost |= it->mask;
+        if (it->mask == SETTINGS_IDENTITY_DEVICE_TYPE && st->platform.hw_rev >= IMG_DEVICE_TYPE_MIN_HW) {
+            /* The strap on the board decides between Control panel and radio unit. */
+            s->raw[settings_off_device_type] = st->platform.unit_select_high ? 0 : 1;
+            *changed = true;
+            say(st, "using the board's unit-select strap instead\n");
+        }
+    }
+    return true;
+}
+
+static bool blank(const struct settings *s)
+{
+    for (size_t i = 0; i < SETTINGS_IMAGE_SIZE; ++i) {
+        if (s->raw[i] != 0xff) {
             return false;
         }
     }
     return true;
 }
 
-static bool read_image(struct settings_store *st, uint32_t addr, struct settings *s)
+/* The primary record is damaged and the backup is good: put the backup in its place. Only the primary sector is written; the
+ * common-network record keeps the newer network settings, and a power cut here leaves the backup for the next start. */
+static bool restore_from_backup(struct settings_store *st, struct settings *s, uint32_t primary, uint32_t backup,
+                                struct settings_load_report *r)
 {
-    return flash_read(st, addr, s->raw, SETTINGS_IMAGE_SIZE);
-}
-
-/* Saves a repaired identity item, then prints `done` (the save prints its own line first). */
-static bool resave_identity(struct settings_store *st, struct settings *s, uint32_t primary, const char *done)
-{
-    (void)primary;
-    const bool ok = settings_store_save(st, s, false);
-    say(st, done);
+    say(st, "settings: CRC is bad, using the backup copy\n");
+    if (!read_image(st, backup, s)) {
+        return false;
+    }
+    st->flash.set_write_protect(st->flash.ctx, false);
+    const bool ok = flash_rewrite_sector(st, primary, s->raw, SETTINGS_IMAGE_SIZE);
+    st->flash.set_write_protect(st->flash.ctx, true);
+    r->restored_from_backup = true;
     return ok;
-}
-
-/* Identity items 0..3: serial, MAC, product id, device type (see settings_identity). */
-static bool recover_serial(struct settings_store *st, struct settings *s, uint32_t primary, uint32_t backup,
-                           const struct identity_state *id, struct settings_load_report *r)
-{
-    const bool bad = id->calc[0] != id->stored[0] || all_zero(&s->raw[settings_off_serial], 4);
-    if (!bad) {
-        return true;
-    }
-    say(st, "settings: serial number CRC is bad, trying the backup: ");
-    uint8_t serial[4];
-    if (!read_image(st, backup, s)) {
-        return false;
-    }
-    const bool backup_ok = settings_crc16(&s->raw[settings_off_serial], 4) == le16(&s->raw[settings_off_serial_crc]) &&
-                           !all_zero(&s->raw[settings_off_serial], 4);
-    memcpy(serial, &s->raw[settings_off_serial], 4);
-    if (!read_image(st, primary, s)) {
-        return false;
-    }
-    if (!backup_ok) {
-        say(st, "no usable copy\n");
-        r->identity_lost |= SETTINGS_IDENTITY_SERIAL;
-        return true;
-    }
-    memcpy(&s->raw[settings_off_serial], serial, 4);
-    r->identity_recovered |= SETTINGS_IDENTITY_SERIAL;
-    return resave_identity(st, s, primary, "restored\n");
-}
-
-static bool recover_mac(struct settings_store *st, struct settings *s, uint32_t primary, uint32_t backup,
-                        const struct identity_state *id, struct settings_load_report *r)
-{
-    const bool bad = id->calc[1] != id->stored[1] || all_zero(&s->raw[settings_off_mac], 6);
-    if (!bad) {
-        return true;
-    }
-    say(st, "settings: MAC address CRC is bad, trying the backup: ");
-    uint8_t mac[6];
-    if (!read_image(st, backup, s)) {
-        return false;
-    }
-    const bool backup_ok = settings_crc16(&s->raw[settings_off_mac], 6) == le16(&s->raw[settings_off_mac_crc]) &&
-                           !all_zero(&s->raw[settings_off_mac], 6);
-    memcpy(mac, &s->raw[settings_off_mac], 6);
-    if (!read_image(st, primary, s)) {
-        return false;
-    }
-    if (!backup_ok) {
-        say(st, "no usable copy\n");
-        r->identity_lost |= SETTINGS_IDENTITY_MAC;
-        return true;
-    }
-    memcpy(&s->raw[settings_off_mac], mac, 6);
-    r->identity_recovered |= SETTINGS_IDENTITY_MAC;
-    return resave_identity(st, s, primary, "restored\n");
-}
-
-static bool recover_product_id(struct settings_store *st, struct settings *s, uint32_t primary, uint32_t backup,
-                               const struct identity_state *id, struct settings_load_report *r)
-{
-    if (id->calc[2] == id->stored[2]) {
-        return true;
-    }
-    say(st, "settings: product ID CRC is bad, trying the backup: ");
-    uint8_t pid[4];
-    if (!read_image(st, backup, s)) {
-        return false;
-    }
-    const bool backup_ok = settings_crc16(&s->raw[settings_off_product_id], 4) == le16(&s->raw[settings_off_product_id_crc]);
-    memcpy(pid, &s->raw[settings_off_product_id], 4);
-    if (!read_image(st, primary, s)) {
-        return false;
-    }
-    if (!backup_ok) {
-        say(st, "no usable copy\n");
-        r->identity_lost |= SETTINGS_IDENTITY_PRODUCT_ID;
-        return true;
-    }
-    memcpy(&s->raw[settings_off_product_id], pid, 4);
-    r->identity_recovered |= SETTINGS_IDENTITY_PRODUCT_ID;
-    return resave_identity(st, s, primary, "restored\n");
-}
-
-static bool recover_device_type(struct settings_store *st, struct settings *s, uint32_t primary, uint32_t backup,
-                                const struct identity_state *id, struct settings_load_report *r)
-{
-    if (id->calc[3] == id->stored[3]) {
-        return true;
-    }
-    say(st, "settings: device type CRC is bad, trying the backup: ");
-    if (!read_image(st, backup, s)) {
-        return false;
-    }
-    const bool backup_ok = settings_crc16(&s->raw[settings_off_device_type], 1) == le16(&s->raw[settings_off_device_type_crc]);
-    const uint8_t device_type = s->raw[settings_off_device_type];
-    if (!read_image(st, primary, s)) {
-        return false;
-    }
-    if (backup_ok) {
-        s->raw[settings_off_device_type] = device_type;
-        r->identity_recovered |= SETTINGS_IDENTITY_DEVICE_TYPE;
-        return resave_identity(st, s, primary, "restored\n");
-    }
-    say(st, "no usable copy\n");
-    r->identity_lost |= SETTINGS_IDENTITY_DEVICE_TYPE;
-    if (st->platform.hw_rev >= IMG_DEVICE_TYPE_MIN_HW) {
-        /* No usable copy: the strap on the board decides between Control panel and radio unit. */
-        s->raw[settings_off_device_type] = st->platform.unit_select_high ? 0 : 1;
-        return resave_identity(st, s, primary, "using the board's unit-select strap instead\n");
-    }
-    return true;
-}
-
-static void read_identity_state(const struct settings *s, struct identity_state *id)
-{
-    id->calc[0] = settings_crc16(&s->raw[settings_off_serial], 4);
-    id->stored[0] = le16(&s->raw[settings_off_serial_crc]);
-    id->calc[1] = settings_crc16(&s->raw[settings_off_mac], 6);
-    id->stored[1] = le16(&s->raw[settings_off_mac_crc]);
-    id->calc[2] = settings_crc16(&s->raw[settings_off_product_id], 4);
-    id->stored[2] = le16(&s->raw[settings_off_product_id_crc]);
-    id->calc[3] = settings_crc16(&s->raw[settings_off_device_type], 1);
-    id->stored[3] = le16(&s->raw[settings_off_device_type_crc]);
 }
 
 static void migrate_common_checkpoint(void *ctx, const struct settings *s)
@@ -384,6 +328,7 @@ bool settings_store_load(struct settings_store *st, struct settings *s, struct s
     memset(r, 0, sizeof *r);
     uint32_t primary;
     uint32_t backup;
+    bool fresh = false;   /* erased flash: a new unit, which gets normalised settings */
     active_addresses(st, &primary, &backup);
 
     if (!read_image(st, backup, s)) {
@@ -397,40 +342,59 @@ bool settings_store_load(struct settings_store *st, struct settings *s, struct s
     }
 
     if (primary_address(st)) {
-        /* An extension profile shares the identity of the default profile. */
-        uint8_t serial[4];
-        uint8_t pid[4];
-        uint8_t mac[6];
-        const uint8_t device_type = s->raw[settings_off_device_type];
-        memcpy(serial, &s->raw[settings_off_serial], 4);
-        memcpy(pid, &s->raw[settings_off_product_id], 4);
-        memcpy(mac, &s->raw[settings_off_mac], 6);
-        if (!read_image(st, primary, s)) {
+        /* An extension profile shares the identity of the default profile. A power cut while Default was saved must not cost
+         * it: the damaged items come from Default's backup, in RAM (Default itself is repaired when it is loaded). */
+        uint8_t identity[sizeof identity_items / sizeof identity_items[0]][IDENTITY_LEN_MAX];
+        bool changed = false;
+        if (!recover_identity(st, s, SETTINGS_FLASH_BACKUP_DEFAULT, r, &changed)) {
             r->flash_error = true;
             return false;
         }
-        memcpy(&s->raw[settings_off_serial], serial, 4);
-        memcpy(&s->raw[settings_off_product_id], pid, 4);
-        memcpy(&s->raw[settings_off_mac], mac, 6);
-        const bool role_changed = s->raw[settings_off_device_type] != device_type;
-        const bool crc_ok_before_role = role_changed && settings_block_crc_ok(s);
-        s->raw[settings_off_device_type] = device_type;
-        if (crc_ok_before_role)   /* role belongs to Default, not the independently sealed profile */
+        for (size_t i = 0; i < sizeof identity_items / sizeof identity_items[0]; ++i) {
+            memcpy(identity[i], &s->raw[identity_items[i].off], identity_items[i].len);
+        }
+        if (!read_image(st, primary, s) ||
+            (!settings_block_crc_ok(s) && backup_crc_ok && !restore_from_backup(st, s, primary, backup, r))) {
+            r->flash_error = true;
+            return false;
+        }
+        const bool sound = settings_block_crc_ok(s);
+        changed = false;
+        for (size_t i = 0; i < sizeof identity_items / sizeof identity_items[0]; ++i) {
+            const struct identity_item *it = &identity_items[i];
+            changed = changed || memcmp(&s->raw[it->off], identity[i], it->len) != 0;
+            memcpy(&s->raw[it->off], identity[i], it->len);
+        }
+        if (sound && changed) {   /* the identity belongs to Default, not to the independently sealed profile */
             settings_seal(s, false);
+        }
     } else {
-        struct identity_state id;
-        read_identity_state(s, &id);
-        if (!recover_serial(st, s, primary, backup, &id, r) || !recover_mac(st, s, primary, backup, &id, r) ||
-            !recover_product_id(st, s, primary, backup, &id, r) ||
-            !recover_device_type(st, s, primary, backup, &id, r)) {
+        /* Repairing an identity item seals and saves the primary record, so the record must be sound apart from the identity
+         * items (deviation from v2.95). After a power cut during a save it can be erased or half-written: sealing that would
+         * lose the settings and overwrite the common-network records too. */
+        fresh = !backup_crc_ok && blank(s);
+        const bool sound = settings_block_crc_ok(s) || fresh;
+        bool changed = false;
+        bool ok = recover_identity(st, s, backup, r, &changed);
+        if (ok && changed && (sound || settings_block_crc_ok(s))) {
+            ok = settings_store_save(st, s, false);
+        } else if (ok && !sound && backup_crc_ok) {
+            r->identity_recovered = 0;   /* the whole record comes from the backup */
+            r->identity_lost = 0;
+            ok = restore_from_backup(st, s, primary, backup, r);
+        }
+        if (!ok) {
             r->flash_error = true;
             return false;
         }
     }
 
     r->stored_crc_ok = settings_block_crc_ok(s);
-    const struct settings_migrate_params mp = {st->platform.hw_rev, st->platform.mini_variant, migrate_common_checkpoint, st};
-    if (settings_migrate(s, &mp) && !settings_store_save(st, s, true)) {
+    const bool saveable = r->stored_crc_ok || fresh;
+    const struct settings_migrate_params mp = {st->platform.hw_rev, st->platform.mini_variant,
+                                               saveable ? migrate_common_checkpoint : NULL, st};
+    /* A damaged record is not saved, whatever version it claims: that would seal it. */
+    if (settings_migrate(s, &mp) && saveable && !settings_store_save(st, s, true)) {
         r->flash_error = true;
         return false;
     }
@@ -440,7 +404,11 @@ bool settings_store_load(struct settings_store *st, struct settings *s, struct s
         st->write_backup = true;
         r->backup_rewritten = true;
         say(st, "settings: backup copy CRC is bad, writing a new copy\n");
-        const bool ok = settings_store_save(st, s, true);
+        /* The save starts with the primary record. While that is erased the backup must be a good copy. */
+        st->flash.set_write_protect(st->flash.ctx, false);
+        const bool backup_ok = flash_rewrite_sector(st, backup, s->raw, SETTINGS_IMAGE_SIZE);
+        st->flash.set_write_protect(st->flash.ctx, true);
+        const bool ok = backup_ok && settings_store_save(st, s, true);
         st->write_backup = saved_flag;
         if (!ok) {
             r->flash_error = true;
@@ -452,57 +420,6 @@ bool settings_store_load(struct settings_store *st, struct settings *s, struct s
         return false;
     }
     return r->crc_ok;
-}
-
-/* Load that also accepts a record whose only fault is the stale post-migration CRC: the normalised
- * image is sealed and saved so later plain loads succeed. */
-static bool load_and_settle(struct settings_store *st, struct settings *s, struct settings_load_report *r)
-{
-    if (settings_store_load(st, s, r)) {
-        return true;
-    }
-    if (r->flash_error || !r->stored_crc_ok) {
-        return false;
-    }
-    if (!settings_store_save(st, s, true)) {
-        r->flash_error = true;
-        return false;
-    }
-    r->crc_ok = settings_block_crc_ok(s);
-    return r->crc_ok;
-}
-
-bool settings_store_load_or_recover(struct settings_store *st, struct settings *s, enum settings_unit unit,
-                                    uint8_t program_mode, struct settings_load_report *report,
-                                    unsigned *recovered_from)
-{
-    struct settings_load_report local;
-    struct settings_load_report *r = report != NULL ? report : &local;
-    unsigned from_local;
-    unsigned *from = recovered_from != NULL ? recovered_from : &from_local;
-    *from = 0;
-    if (load_and_settle(st, s, r)) {
-        return true;
-    }
-    if (r->flash_error) {
-        return false;
-    }
-    uint32_t primary;
-    uint32_t backup;
-    active_addresses(st, &primary, &backup);
-    struct settings candidate;
-    if (read_image(st, backup, &candidate) && settings_block_crc_ok(&candidate)) {
-        /* Rewrite the primary record from the intact backup, then run the normal load again. */
-        st->flash.set_write_protect(st->flash.ctx, false);
-        const bool ok = flash_rewrite_sector(st, primary, candidate.raw, SETTINGS_IMAGE_SIZE);
-        st->flash.set_write_protect(st->flash.ctx, true);
-        if (ok && load_and_settle(st, s, r)) {
-            *from = 1;
-            return true;
-        }
-    }
-    *from = 2;
-    return settings_store_factory_reset(st, s, unit, program_mode) && load_and_settle(st, s, r);
 }
 
 /* ---- factory defaults ----------------------------------------------------------------------- */
@@ -733,8 +650,8 @@ bool settings_store_boot(struct settings_store *st, struct settings *s, struct s
         if (!settings_store_load(st, s, &r) && r.flash_error) {
             return false;
         }
-        if (!r.crc_ok) {
-            /* Re-seal whatever was read so the profile carries a valid CRC again. */
+        if (!r.crc_ok && r.stored_crc_ok) {
+            /* Migration changed a good record: seal it. Deviation from v2.95, which also seals a damaged one. */
             const bool saved_flag = st->write_backup;
             st->write_backup = true;
             const bool ok = settings_store_save(st, s, true);

@@ -28,10 +28,9 @@ struct ext_io_hal {
     void *ctx;
     uint8_t (*read_port2_byte1)(void *ctx);                    /* FIO2PIN1 */
     uint8_t (*read_port2_byte0)(void *ctx);                    /* FIO2PIN0 (DTMF nibble) */
-    bool (*polarity_rising)(void *ctx, unsigned eint);         /* EXTPOLAR bit */
     void (*set_polarity)(void *ctx, unsigned eint, bool rising);
     void (*clear_int)(void *ctx, unsigned eint);               /* EXTINT = bit */
-    void (*configure_edge)(void *ctx, unsigned eint, bool rising_first); /* EXTMODE |= bit; EXTPOLAR |= bit if rising_first; EXTINT = bit */
+    void (*configure_edge)(void *ctx, unsigned eint, bool rising_first); /* EXTMODE |= bit; EXTPOLAR bit = rising_first; EXTINT = bit */
     bool (*install)(void *ctx, unsigned eint);                 /* install the EINT handler in the VIC, priority 15 */
     void (*irq_enable)(void *ctx, unsigned eint, bool enable); /* VIC enable / clear (DTMF pop) */
     /* Send the 3 bytes to the peer as a type-1 control message (header 0xff). */
@@ -48,7 +47,7 @@ struct ext_io_ring {
 struct ext_io {
     struct ext_io_hal hal;
     uint8_t debug_level;
-    uint8_t level[EXT_IO_LINE_COUNT];        /* last edge direction */
+    uint8_t level[EXT_IO_LINE_COUNT];        /* pin level at the last edge; "open" until the first one */
     struct ext_io_ring ring[EXT_IO_LINE_COUNT];
     uint8_t report[EXT_IO_LINE_COUNT];       /* IN1, IN2, IN0 as sent (index = enum ext_io_line) */
 

@@ -132,6 +132,8 @@ void usb_device_bus_reset(struct usb_device *d);
  * only a bus reset does. Call usb_device_tick_100ms every 100 ms: it returns true once, when the
  * countdown runs out and `connected` drops. */
 void usb_device_suspend(struct usb_device *d);
+/* The host resumed the bus before or after the countdown ended: connected again. v2.95 ignores it. */
+void usb_device_resume(struct usb_device *d);
 bool usb_device_tick_100ms(struct usb_device *d);
 
 /* Decode and start a control request. Returns false when the request was stalled or a HAL call

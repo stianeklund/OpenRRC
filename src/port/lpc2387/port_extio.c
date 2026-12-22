@@ -15,12 +15,6 @@ enum { EINT_COUNT = 4, EINT_FIRST_IRQ = PORT_IRQ_EINT0, EINT_PRIORITY = 15, FIO2
 static uint8_t read_port2_byte1(void *ctx) { (void)ctx; return reg_read8(gpio_reg(2, R_FIO0PIN) + FIO2_BYTE1); }
 static uint8_t read_port2_byte0(void *ctx) { (void)ctx; return reg_read8(gpio_reg(2, R_FIO0PIN) + FIO2_BYTE0); }
 
-static bool polarity_rising(void *ctx, unsigned eint)
-{
-    (void)ctx;
-    return ((reg_read(R_SCB_EXTPOLAR) >> eint) & 1u) != 0;
-}
-
 static void set_polarity(void *ctx, unsigned eint, bool rising)
 {
     (void)ctx;
@@ -41,9 +35,7 @@ static void configure_edge(void *ctx, unsigned eint, bool rising_first)
 {
     (void)ctx;
     reg_or(R_SCB_EXTMODE, 1u << eint);
-    if (rising_first) {
-        reg_or(R_SCB_EXTPOLAR, 1u << eint);
-    }
+    set_polarity(ctx, eint, rising_first);   /* also clears the bit: a warm start keeps the old one */
     reg_write(R_SCB_EXTINT, 1u << eint);
 }
 
@@ -76,7 +68,6 @@ void port_extio_fill(struct ext_io_hal *hal)
 {
     hal->read_port2_byte1 = read_port2_byte1;
     hal->read_port2_byte0 = read_port2_byte0;
-    hal->polarity_rising = polarity_rising;
     hal->set_polarity = set_polarity;
     hal->clear_int = clear_int;
     hal->configure_edge = configure_edge;

@@ -548,6 +548,17 @@ static void serve_get(struct web_server *w, int pcb, const char *path, const cha
         return;
     }
 
+    /* Deviation from v2.95: the GETs that act are refused when a page of another site made them. This covers a browser that
+     * names that site, which is the default; a page can tell it not to. */
+    const bool acts = route == WEB_ROUTE_APPLY || (route == WEB_ROUTE_RESTART && strcmp(rq.query, "now") == 0) ||
+                      (route == WEB_ROUTE_STATUS && rq.query[0] == 'P');
+    if (acts && http_server_conn_foreign(c)) {
+        log_line(w, "web: action from another web site refused\n");
+        http_send_403(&w->http, c);
+        http_finish(&w->http, c);
+        return;
+    }
+
     /* Actions that change what the page shows run before the snapshot. */
     if (route == WEB_ROUTE_FRAMESET && query != NULL && strcmp(query, "clearmsgs") == 0 &&
         w->env.clear_message_log != NULL) {
@@ -710,20 +721,29 @@ static void finish_import(struct web_server *w, struct http_conn *c)
         post_release(w);
         return;
     }
+    /* The answer needs a slot: without one nothing is imported. Its copy of the settings also undoes an import that cannot be
+     * saved. */
+    struct web_snapshot *snap = take_snapshot(w, c, 0);
+    if (snap == NULL) {
+        post_release(w);
+        send_status(w, c, 503, "Service Unavailable");
+        return;
+    }
     struct settings_file_input in = settings_import_file(imp);
     struct settings_file_result result;
     settings_file_import(&in, w->env.settings, &w->env.migrate, &result);
     post_release(w);
 
-    struct web_snapshot *snap = take_snapshot(w, c, NEED_PROFILES);
-    if (snap == NULL) {
-        send_status(w, c, 503, "Service Unavailable");
-        return;
-    }
+    const bool saved = result.status == SETTINGS_FILE_OK && w->env.save_settings != NULL &&
+                       w->env.save_settings(w->env.ctx, true);
+    if (result.status == SETTINGS_FILE_OK && !saved)
+        *w->env.settings = snap->settings;
+    snapshot_release(w, snap);
+    snap = take_snapshot(w, c, NEED_PROFILES);   /* the slot just released */
     if (result.status != SETTINGS_FILE_OK) {
         log_line(w, result.message);
         set_message(snap, result.message, true);
-    } else if (w->env.save_settings == NULL || !w->env.save_settings(w->env.ctx, true)) {
+    } else if (!saved) {
         set_message(snap, "Saving the settings failed.\r\n", false);
     } else {
         web_server_sync_accounts(w);

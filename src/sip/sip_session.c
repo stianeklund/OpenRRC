@@ -119,6 +119,7 @@ static void command_call(struct sip_session *s, const char *target)
         return;
     }
     prepare(s, &s->msg, SIP_METHOD_INVITE, 0, &s->msg.to, SIP_BODY_SDP);
+    memcpy(s->call_id, s->msg.call_id, sizeof s->call_id);
     send_msg(s, &s->peer, &s->msg);
     s->state = SIP_STATE_CALLING;
     s->auth_retries = SIP_AUTH_RETRIES;
@@ -226,13 +227,56 @@ static void end_call(struct sip_session *s, enum sip_notice notice)
     s->state = SIP_STATE_IDLE;
 }
 
-/* Returns the state to keep. */
+/* The message comes from the party this session talks to: datagrams go back to where it came from, and it answers a
+ * pending command. */
+static void take_peer(struct sip_session *s, const struct sip_peer *src)
+{
+    if (s->hal.peer_ip != NULL)
+        s->hal.peer_ip(s->hal.ctx, src->ip);
+    s->peer.port = src->port;
+    s->tx_timeout = 0;
+}
+
+/* 180 = let the caller in, otherwise the refusal to send. */
+static uint16_t check_credentials(const struct sip_session *s, const struct sip_msg *rx, const struct sip_peer *src)
+{
+    const char *password = s->cfg.digest_password;
+
+    if (own_host_set(s) || password == NULL || password[0] == '\0')
+        return STATUS_RINGING;
+    if (rx->auth.response[0] == '\0')
+        return STATUS_UNAUTHORIZED;
+    if (!sip_digest_verify(&rx->auth, rx->method, password))
+        return STATUS_FORBIDDEN;
+    /* Deviation from v2.95, which accepts any nonce: a recorded INVITE must not work again. A right password with an old nonce
+     * gets a new challenge, which every caller answers. */
+    if (s->hal.nonce_valid != NULL && !s->hal.nonce_valid(s->hal.ctx, rx->auth.nonce, src->ip))
+        return STATUS_UNAUTHORIZED;
+    return STATUS_RINGING;
+}
+
+bool sip_session_invite_allowed(const struct sip_session *s, const struct sip_msg *rx, const struct sip_peer *src)
+{
+    return check_credentials(s, rx, src) == STATUS_RINGING;
+}
+
+/* Returns the state to keep. Deviation from v2.95: nothing of the session changes (the old call, the peer, the extern host)
+ * before the caller has shown the password. */
 static enum sip_state receive_invite(struct sip_session *s, struct sip_msg *rx,
                                      const struct sip_peer *src, enum sip_state state)
 {
     bool same_caller = state != SIP_STATE_ERROR && state != SIP_STATE_IDLE &&
                        memcmp(s->peer.ip, src->ip, 4) == 0 &&
                        strcmp(rx->user_agent, s->peer_user_agent) == 0;
+    if (!same_caller && state != SIP_STATE_IDLE && state != SIP_STATE_ERROR) {
+        reply(s, rx, src, STATUS_BUSY, SIP_BODY_NONE);
+        return state;
+    }
+    const uint16_t status = check_credentials(s, rx, src);
+    if (status != STATUS_RINGING) {
+        reply(s, rx, src, status, SIP_BODY_NONE);
+        return state;
+    }
     if (same_caller) {
         sip_session_logf(s, "sip: same IP and user agent as the peer, new call accepted");
         /* The caller restarts its call (e.g. after a reboot): drop the old one. */
@@ -241,13 +285,13 @@ static enum sip_state receive_invite(struct sip_session *s, struct sip_msg *rx,
         s->hal.rtp_disable(s->hal.ctx);
         if (s->hal.settle_wait != NULL)
             s->hal.settle_wait(s->hal.ctx);
-        state = SIP_STATE_IDLE;
-    } else if (state != SIP_STATE_IDLE && state != SIP_STATE_ERROR) {
-        reply(s, rx, src, STATUS_BUSY, SIP_BODY_NONE);
-        return state;
     }
 
+    take_peer(s, src);
     s->msg = *rx;
+    memcpy(s->call_id, rx->call_id, sizeof s->call_id);
+    if (sip_session_debug_level(s) != 0)
+        sip_session_logf(s, "sip: saved call-id '%s' from an invite", s->call_id);
     memcpy(s->peer.ip, src->ip, 4);
     if (!s->cfg.id.control_panel && !s->cfg.lock_peer_host &&
         strlen(rx->to.uri.host) <= SIP_HOST_MAX) {
@@ -256,24 +300,9 @@ static enum sip_state receive_invite(struct sip_session *s, struct sip_msg *rx,
             s->hal.extern_host(s->hal.ctx, s->peer_host_name);
     }
     strcpy(s->peer_user_agent, rx->user_agent);
-
-    bool no_auth_needed = own_host_set(s) || s->cfg.digest_password == NULL ||
-                          s->cfg.digest_password[0] == '\0';
-    uint16_t status;
-    if (no_auth_needed ||
-        (rx->auth.response[0] != '\0' &&
-         sip_digest_verify(&rx->auth, rx->method, s->cfg.digest_password))) {
-        status = STATUS_RINGING;
-    } else {
-        status = rx->auth.response[0] != '\0' ? STATUS_FORBIDDEN : STATUS_UNAUTHORIZED;
-    }
-    if (status == STATUS_RINGING) {
-        reply(s, rx, src, status, SIP_BODY_NONE);
-        s->notice = SIP_NOTICE_INCOMING_CALL;
-        return SIP_STATE_RINGING;
-    }
     reply(s, rx, src, status, SIP_BODY_NONE);
-    return state;
+    s->notice = SIP_NOTICE_INCOMING_CALL;
+    return SIP_STATE_RINGING;
 }
 
 static void receive_request(struct sip_session *s, struct sip_msg *rx, const struct sip_peer *src)
@@ -397,6 +426,11 @@ void sip_session_reply_busy(struct sip_session *s, struct sip_msg *rx, const str
     reply(s, rx, src, STATUS_BUSY, SIP_BODY_NONE);
 }
 
+void sip_session_reply_ok(struct sip_session *s, struct sip_msg *rx, const struct sip_peer *src)
+{
+    reply(s, rx, src, STATUS_OK, SIP_BODY_NONE);
+}
+
 void sip_session_reply_options(struct sip_session *s, struct sip_msg *rx, const struct sip_peer *src)
 {
     reply(s, rx, src, STATUS_OK, SIP_BODY_SDP);
@@ -407,14 +441,12 @@ void sip_session_receive(struct sip_session *s, struct sip_msg *rx, const struct
     if (s->logged_tx_port != src->port)
         sip_session_logf(s, "sip: peer port now %d", (int)src->port);
     s->logged_tx_port = src->port;
-    if (s->hal.peer_ip != NULL)
-        s->hal.peer_ip(s->hal.ctx, src->ip);
     if (sip_session_debug_level(s) >= SIP_LOG_STATE)
         sip_session_logf(s, "sip: received a %s", rx->method != SIP_METHOD_RESPONSE ? "request" : "response");
     if (rx->method != SIP_METHOD_RESPONSE && sip_session_debug_level(s) > 2)
         sip_session_logf(s, "sip: request method %d", (int)rx->method);
-    s->peer.port = src->port;
-    s->tx_timeout = 0;
+    if (rx->method != SIP_METHOD_INVITE)
+        take_peer(s, src);   /* an INVITE does this once its credentials are accepted */
     if (rx->method == SIP_METHOD_RESPONSE) {
         receive_response(s, rx, src);
     } else {
@@ -428,6 +460,9 @@ bool sip_session_second_tick(struct sip_session *s)
 {
     if (s->tx_timeout == 0 || --s->tx_timeout != 0)
         return false;
+    /* Deviation from v2.95, which keeps the audio and with it a pressed PTT when the answer to a call is never confirmed. */
+    if (s->state == SIP_STATE_IN_CALL)
+        s->hal.rtp_disable(s->hal.ctx);
     note_end(s, SIP_END_SIP_TIMEOUT);
     s->state = SIP_STATE_ERROR;
     sip_session_logf(s, "sip: SIP timeout, state error");

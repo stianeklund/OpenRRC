@@ -27,6 +27,7 @@ enum {
     CWK_ACK_LEN = 4,            /* type 8 acknowledgement: kind, seq, free, char */
     CWK_TEXT_MAX = 32,          /* longest Morse text (33 bytes are copied, incl. NUL) */
     CWK_OUTPUT_COUNT = 3,       /* OUT0..OUT2 */
+    CWK_EVENT_AHEAD_MAX_MS = 2000,   /* an event further ahead than this belongs to another clock */
     CWK_KEY_STUCK_TIMEOUT_MS = 1000, /* key held without a new event is released after 1001 ms */
 };
 
@@ -201,6 +202,10 @@ void cw_keyer_init(struct cw_keyer *ck, const struct cw_keyer_config *cfg,
 
 /* Apply new keyer settings: outputs off, event queue emptied. */
 void cw_keyer_set_config(struct cw_keyer *ck, const struct cw_keyer_config *cfg);
+
+/* The call ended or the link to the control panel is lost: a radio site forgets what it still had to send and drives the key
+ * and PTT lines off. The radio PTT itself (hal.keyer_ptt) is not touched, the caller releases it. No effect on a panel. */
+void cw_keyer_abort(struct cw_keyer *ck);
 
 /* 1 ms task. */
 void cw_keyer_tick_1ms(struct cw_keyer *ck);

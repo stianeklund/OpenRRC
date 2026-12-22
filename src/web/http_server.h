@@ -99,10 +99,12 @@ struct http_hal {
      * Returns false when the platform does not take this kind of image (deviation: the port has no bootloader update); the
      * upload is then refused like a failed validation. May be NULL. */
     bool (*accept_staging)(void *ctx, bool bootloader);
-    /* Run on every call of the upload handler (request line, each header line and each body byte): an active
-     * SIP call is hung up and the radio modes are told not to place new ones. May be NULL. */
+    /* Run on every body byte of a logged-in upload: an active SIP call is hung up and the radio modes are told not to
+     * place new ones. May be NULL. */
     void (*suspend_call)(void *ctx);
-    /* Context of suspend_call; NULL means `ctx`. */
+    /* The upload ended without a new firmware (refused, stopped, connection gone): calls are allowed again. May be NULL. */
+    void (*resume_call)(void *ctx);
+    /* Context of the two above; NULL means `ctx`. */
     void *suspend_ctx;
     uint8_t (*debug_level)(void *ctx);
 };
@@ -131,6 +133,7 @@ struct http_upload_state {
     int step;                 /* 0 init .. boundary seek .. streaming .. done */
     bool is_bootloader;
     bool writing;             /* erase_staging ran and end_staging has not yet */
+    bool call_suspended;      /* suspend_call ran and resume_call has not yet */
     char boundary[HTTP_BOUNDARY_MAX];
     uint8_t boundary_len;
     struct fw_image_result preflight;
@@ -154,7 +157,10 @@ struct http_conn {
     enum http_auth_level auth;
     bool page_locked;
     bool matched_uri;
+    bool origin_conflict;         /* Origin and Referer name different sites */
     uint16_t timeout_ticks;
+    uint64_t host_hash;           /* of the Host header; 0: none */
+    uint64_t origin_hash;         /* of the site in Origin or Referer; 0: none */
     const struct http_stream_ops *stream_ops;   /* non-NULL while a response is streaming */
     void *stream_ctx;
 };
@@ -198,6 +204,10 @@ const char *http_html_head_start(bool no_cache);
 const char *http_html_head_end(void);
 void http_send_401(struct http_server *s, struct http_conn *c);
 void http_send_404(struct http_server *s, struct http_conn *c);
+void http_send_403(struct http_server *s, struct http_conn *c);
+
+/* The browser says that a page of another site made this request. Requests without Origin and Referer (programs) pass. */
+bool http_server_conn_foreign(const struct http_conn *c);
 /* HTML text escaper of the firmware page builder (see util/html_escape.h). */
 static inline size_t http_escape_html(const char *text, char *out, size_t cap)
 {

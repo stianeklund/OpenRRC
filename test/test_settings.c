@@ -357,16 +357,62 @@ static int compare_flash(const struct mock_flash *m, const struct fw_region *reg
     return bad;
 }
 
+/* Deviations from v2.95, which keeps (and at boot even seals) a damaged record while a good backup exists. True when the case
+ * is one of them and was checked here. */
+static bool store_deviation(const struct fw_store_case *c, const struct mock_flash *m, const struct mock_flash *before,
+                            const struct settings *s, const struct settings_load_report *rep)
+{
+    static const char *const from_backup[] = {"load_primary_data", "load_primary_crc", "load_primary_blank",
+                                              "load_profile1_primary_bad", "load_profile2_primary_bad",
+                                              "load_profile5_primary_bad"};
+    static const char *const default_identity[] = {"load_profile1_default_ident_bad", "load_profile2_default_ident_bad",
+                                                   "load_profile5_default_ident_bad"};
+    uint32_t primary;
+    uint32_t backup;
+
+    settings_store_profile_addresses(c->profile, &primary, &backup);
+    for (size_t i = 0; i < sizeof from_backup / sizeof from_backup[0]; ++i) {
+        if (strcmp(c->name, from_backup[i]) == 0) {
+            CHECK(rep->restored_from_backup && rep->stored_crc_ok);
+            CHECK(memcmp(&m->mem[primary], &before->mem[backup], SETTINGS_IMAGE_SIZE) == 0);
+            CHECK(memcmp(&m->mem[backup], &before->mem[backup], SETTINGS_IMAGE_SIZE) == 0);
+            return true;
+        }
+    }
+    for (size_t i = 0; i < sizeof default_identity / sizeof default_identity[0]; ++i) {
+        if (strcmp(c->name, default_identity[i]) == 0) {
+            /* The profile gets the identity of Default's backup; nothing is written. */
+            CHECK(rep->identity_recovered != 0 && rep->stored_crc_ok);
+            CHECK(memcmp(&s->raw[settings_off_serial], &before->mem[SETTINGS_FLASH_BACKUP_DEFAULT + settings_off_serial], 4) == 0);
+            CHECK(memcmp(m->mem, before->mem, sizeof m->mem) == 0);
+            return true;
+        }
+    }
+    if (strcmp(c->name, "boot_profile1_bad") == 0) {   /* an unselected profile with a good backup */
+        settings_store_profile_addresses(1, &primary, &backup);
+        CHECK(memcmp(&m->mem[primary], &before->mem[backup], SETTINGS_IMAGE_SIZE) == 0);
+        return true;
+    }
+    if (strcmp(c->name, "boot_selected_bad") == 0) {   /* no usable copy: not sealed, left as it is */
+        CHECK(!rep->stored_crc_ok && !rep->flash_error);
+        CHECK(memcmp(m->mem, before->mem, sizeof m->mem) == 0);
+        return true;
+    }
+    return false;
+}
+
 static void test_store_vectors(void)
 {
     int bad = 0;
     for (size_t i = 0; i < FW_STORE_COUNT; ++i) {
         const struct fw_store_case *c = &FW_STORE[i];
         static struct mock_flash m;
+        static struct mock_flash before;
         mock_reset(&m);
         for (uint32_t k = 0; k < c->n_in; ++k) {
             from_hex(c->flash_in[k].hex, &m.mem[c->flash_in[k].addr], c->flash_in[k].len);
         }
+        before = m;
         struct settings_store st;
         const struct settings_flash_hal hal = hal_for(&m);
         const struct settings_platform pf = {c->hw, c->mini != 0, c->pin_high != 0};
@@ -375,15 +421,12 @@ static void test_store_vectors(void)
         struct settings s;
         memset(&s, 0, sizeof s);
         struct settings_load_report rep;
+        memset(&rep, 0, sizeof rep);
         bool ok = true;
         switch (c->op) {
         case FW_OP_LOAD:
             settings_store_select(&st, c->profile);
             ok = settings_store_load(&st, &s, &rep);
-            if (ok != (c->ret != 0)) {
-                fprintf(stderr, "[%s] load result %d, firmware %d\n", c->name, ok, c->ret);
-                ++bad;
-            }
             break;
         case FW_OP_SAVE:
             settings_store_select(&st, c->profile);
@@ -402,7 +445,13 @@ static void test_store_vectors(void)
             ok = settings_store_boot(&st, &s, &rep);
             break;
         }
-        (void)ok;
+        if (store_deviation(c, &m, &before, &s, &rep)) {
+            continue;
+        }
+        if (c->op == FW_OP_LOAD && ok != (c->ret != 0)) {
+            fprintf(stderr, "[%s] load result %d, firmware %d\n", c->name, ok, c->ret);
+            ++bad;
+        }
         bad += image_diff(&s, c->image_out, "store image", c->name);
         bad += compare_flash(&m, c->flash_out, c->n_out, c->name);
         if (m.stray_writes != 0 || m.protect_depth != 0 || m.writes_while_protected != 0) {
@@ -456,34 +505,85 @@ static void test_primary_corrupt_falls_back_to_backup(void)
     good = s;
     m.mem[0x120] ^= 0x04;   /* primary data corrupted, CRC now wrong */
     struct settings_load_report rep;
-    unsigned from = 99;
     struct settings loaded;
-    CHECK(!settings_store_load(&st, &loaded, &rep));       /* the backup is not used here */
-    CHECK(!rep.crc_ok);
-    CHECK(settings_store_load_or_recover(&st, &loaded, SETTINGS_UNIT_PANEL, 4, &rep, &from));
-    CHECK_EQ_INT(1, from);
+    CHECK(settings_store_load(&st, &loaded, &rep));
+    CHECK(rep.crc_ok && rep.restored_from_backup);
     CHECK(memcmp(loaded.raw, good.raw, SETTINGS_IMAGE_SIZE) == 0);
     CHECK(settings_store_load(&st, &loaded, &rep));   /* primary was repaired */
+    CHECK(!rep.restored_from_backup);
 }
 
-static void test_both_corrupt_falls_back_to_defaults(void)
+/* Both copies damaged: nothing usable, and nothing is written that could make it look usable. */
+static void test_both_corrupt_writes_nothing(void)
 {
     static struct mock_flash m;
+    static struct mock_flash before;
     struct settings_store st;
     struct settings s;
     make_device(&m, &st, &s, 7);
     m.mem[0x120] ^= 0x04;
+    m.mem[settings_off_serial] ^= 0x04;
     m.mem[0x80000 + 0x130] ^= 0x04;
-    struct settings loaded;
+    before = m;
     struct settings_load_report rep;
-    unsigned from = 99;
-    CHECK(settings_store_load_or_recover(&st, &loaded, SETTINGS_UNIT_PANEL, 4, &rep, &from));
-    CHECK_EQ_INT(2, from);
-    CHECK_EQ_INT(13002, settings_get_number(&loaded, SETTING_CMD_PORT));
-    CHECK_EQ_INT(4, loaded.raw[0x142]);
-    CHECK_EQ_INT(1, loaded.raw[settings_off_device_type]);
-    CHECK(settings_block_crc_ok(&loaded));
-    CHECK(settings_store_load(&st, &loaded, &rep));
+    CHECK(!settings_store_boot(&st, &s, &rep));
+    CHECK(!rep.stored_crc_ok && !rep.flash_error);
+    CHECK(memcmp(before.mem, m.mem, sizeof m.mem) == 0);
+}
+
+/* A power cut during a save: the primary sector is erased and holds the first `cut` bytes of the new record. The next start
+ * gives the settings of the backup, and keeps the common-network records. */
+static void test_torn_save_is_recovered(void)
+{
+    static struct mock_flash whole;
+    static struct mock_flash m;
+    struct settings_store st;
+    struct settings s;
+    make_device(&whole, &st, &s, 7);
+    const struct settings backup = s;
+    st.write_backup = false;
+    settings_set_number(&s, SETTING_CMD_PORT, 14002);
+    CHECK(settings_store_save(&st, &s, true));
+    for (size_t cut = 0; cut < SETTINGS_IMAGE_SIZE; cut += cut < 16 || cut > SETTINGS_IMAGE_SIZE - 16 ? 1 : 13) {
+        m = whole;
+        memset(&m.mem[cut], 0xff, SETTINGS_IMAGE_SIZE - cut);
+        const struct settings_flash_hal hal = hal_for(&m);
+        struct settings_store again;
+        settings_store_init(&again, &hal, &st.platform);
+        struct settings loaded;
+        struct settings_load_report rep;
+        CHECK(settings_store_boot(&again, &loaded, &rep));
+        CHECK(settings_block_crc_ok(&loaded));
+        const long port = settings_get_number(&loaded, SETTING_CMD_PORT);
+        CHECK(port == 13002 || (port == 14002 && memcmp(loaded.raw, s.raw, SETTINGS_CRC_OFFSET) == 0));
+        CHECK(memcmp(&loaded.raw[settings_off_mac], &backup.raw[settings_off_mac], 6) == 0);
+        CHECK(memcmp(&m.mem[SETTINGS_FLASH_COMMON_A], &whole.mem[SETTINGS_FLASH_COMMON_A], SETTINGS_COMMON_RECORD_SIZE) == 0);
+    }
+}
+
+/* The identity belongs to Default: a profile sealed with an older MAC address stays valid. */
+static void test_profile_follows_the_default_identity(void)
+{
+    static struct mock_flash m;
+    struct settings_store st;
+    struct settings s;
+    struct settings_load_report rep;
+    make_device(&m, &st, &s, 7);
+    CHECK(settings_store_switch_profile(&st, &s, 1, &rep));
+    settings_store_select(&st, 0);
+    CHECK(settings_store_load(&st, &s, &rep));
+    s.raw[settings_off_mac + 5] ^= 0x11;
+    st.write_backup = true;
+    CHECK(settings_store_save(&st, &s, true));
+    st.write_backup = false;
+    const uint8_t mac5 = s.raw[settings_off_mac + 5];
+    settings_store_select(&st, 1);
+    CHECK(settings_store_load(&st, &s, &rep));
+    CHECK(rep.stored_crc_ok);
+    CHECK_EQ_INT(mac5, s.raw[settings_off_mac + 5]);
+    memset(m.mem, 0xff, SETTINGS_IMAGE_SIZE);        /* power cut while Default was saved */
+    CHECK(settings_store_load(&st, &s, &rep));
+    CHECK_EQ_INT(mac5, s.raw[settings_off_mac + 5]);
 }
 
 static void test_identity_recovery(void)
@@ -554,8 +654,8 @@ static void test_blank_flash_prints_the_firmware_messages(void)
                  "settings: MAC address CRC is bad, trying the backup: no usable copy\n"
                  "settings: product ID CRC is bad, trying the backup: no usable copy\n"
                  "settings: device type CRC is bad, trying the backup: no usable copy\n"
-                 "settings: Wi-Fi block saved, CRC 16866\n"
                  "using the board's unit-select strap instead\n"
+                 "settings: Wi-Fi block saved, CRC 16866\n"
                  "settings: Wi-Fi block saved, CRC 42206\n"
                  "settings: Wi-Fi block saved, CRC 42206\n"
                  "settings: backup copy CRC is bad, writing a new copy\n"
@@ -715,7 +815,9 @@ int main(void)
     RUN(test_profile_table_selection);
     RUN(test_round_trip);
     RUN(test_primary_corrupt_falls_back_to_backup);
-    RUN(test_both_corrupt_falls_back_to_defaults);
+    RUN(test_both_corrupt_writes_nothing);
+    RUN(test_torn_save_is_recovered);
+    RUN(test_profile_follows_the_default_identity);
     RUN(test_identity_recovery);
     RUN(test_identity_edit_then_save_refreshes_item_crcs);
     RUN(test_defaults_fallback_mac_is_locally_administered);

@@ -179,10 +179,13 @@ static uint8_t current_dit_ms(const struct cw_keyer *ck)
     return cw_keyer_dit_ms(cw_keyer_speed_wpm(ck));
 }
 
-/* dit * weight / 10: dah length (weight 30) or character gap. Not truncated to a byte. */
+/* dit * weight / 10: dah length (weight 30) or character gap. Not truncated to a byte. At least 1 ms: the element counter
+ * runs down to 0, so a weight of 0 would hold the key for 65 s. */
 static uint16_t weighted_ms(uint8_t dit, uint8_t weight)
 {
-    return (uint16_t)(((unsigned)dit * weight) / WEIGHT_DIVISOR);
+    const unsigned ms = ((unsigned)dit * weight) / WEIGHT_DIVISOR;
+
+    return (uint16_t)(ms != 0 ? ms : 1u);
 }
 
 /* ---- configuration and simple accessors ---- */
@@ -204,6 +207,23 @@ void cw_keyer_set_config(struct cw_keyer *ck, const struct cw_keyer_config *cfg)
     ck->event_count = 0;
     say(ck, 0, "keyer: enable %u, speed %u wpm, iambic %u", (unsigned)cfg->enable,
         (unsigned)cfg->speed_wpm, (unsigned)cfg->iambic);
+}
+
+void cw_keyer_abort(struct cw_keyer *ck)
+{
+    if (ck->cfg.control_panel)
+        return;
+    ck->ascii_count = 0;
+    ck->event_count = 0;
+    ck->done_pending = false;
+    ck->key_down = false;
+    ck->last_play_tick = 0;
+    ck->resync_pending = true;
+    ck->ptt_tail = 0;
+    ck->ptt_on = false;
+    key_output(ck, false, 0);
+    ck->rx_hold = 0;
+    outputs_for_mode(ck, CWK_OUT_KEYER_PTT, false);
 }
 
 void cw_keyer_set_remote_wpm(struct cw_keyer *ck, uint8_t wpm)
@@ -465,6 +485,12 @@ static void rs_tick(struct cw_keyer *ck)
         }
     }
 
+    /* Deviation from v2.95, which waits for any tick with the PTT held: an event far ahead of the clock (the panel restarted
+     * or switched keyers) aligns the clock again, as the first event after a pause does. */
+    if (head->tick > ck->play_tick && head->tick - ck->play_tick > CWK_EVENT_AHEAD_MAX_MS) {
+        ck->play_tick = head->tick - head->delay_ms;
+        say(ck, 0, "keyer: event too far ahead, clock set to %u", (unsigned)ck->play_tick);
+    }
     if (head->tick > ck->play_tick && head->delay_ms != 0) {
         return;   /* not due yet */
     }

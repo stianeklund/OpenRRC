@@ -1075,10 +1075,7 @@ size_t mc_yaesu_translate(struct mc_ctx *ctx, bool from_udp, uint8_t *buf, size_
     }
     buf[len] = '\0';
     memset(s, 0, sizeof s);
-    memcpy(s, buf, len < sizeof s ? len : sizeof s);
-    if (len <= 19) {
-        s[len] = '\0';
-    }
+    memcpy(s, buf, len < sizeof s ? len : sizeof s - 1);   /* always terminated */
     if (starts2(s, "ID")) {
         uint8_t model = yaesu_id_to_model(parse_u16(s + 2));
 
@@ -1108,10 +1105,7 @@ size_t mc_k3_translate(struct mc_ctx *ctx, bool from_udp, uint8_t *buf, size_t l
     }
     buf[len] = '\0';
     memset(s, 0, sizeof s);
-    memcpy(s, buf, len < sizeof s ? len : sizeof s);
-    if (len <= 0x2f) {
-        s[len] = '\0';
-    }
+    memcpy(s, buf, len < sizeof s ? len : sizeof s - 1);   /* always terminated */
     if (starts2(s, "ID")) {
         if ((parse_u16(s + 2)) != ID_K3) {
             return from_udp ? 0 : len;

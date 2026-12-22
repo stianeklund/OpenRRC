@@ -9,6 +9,7 @@
 enum { RAM_SIZE = 0x4000, INPUT_MAX = 8 };
 
 struct fake {
+    bool busy;
     uint32_t regs[ETH_REG_COUNT];
     uint8_t ram[RAM_SIZE];
     /* stack side */
@@ -75,6 +76,7 @@ static void s_input_rx(void *c, size_t n, enum eth_ethertype_class k,
 static void s_link(void *c, bool up) { struct fake *x = c; x->link_changes++; x->last_link = up; }
 static bool s_netif_up(void *c) { return ((struct fake *)c)->netif_is_up; }
 static bool s_address(void *c, uint8_t ip[4]) { (void)c; ip[0] = 10; ip[1] = 0; ip[2] = 0; ip[3] = 7; return true; }
+static bool s_busy(void *c) { return ((struct fake *)c)->busy; }
 static void s_tick(void *c) { ((struct fake *)c)->ticks++; }
 static bool s_udp_open(void *c, enum platform_socket s, uint16_t p, uint8_t t) { (void)c; (void)s; (void)p; (void)t; return true; }
 static void s_udp_close(void *c, enum platform_socket s) { (void)c; (void)s; }
@@ -131,7 +133,7 @@ static void rig_init(struct rig *r, bool with_stack)
         e_w32(&r->f, ETH_TX_DESCRIPTORS + i * 8u, ETH_TX_BUFFERS + i * ETH_BUFFER_SIZE);
         e_w32(&r->f, ETH_RX_DESCRIPTORS + i * 8u, ETH_RX_BUFFERS + i * ETH_BUFFER_SIZE);
     }
-    r->ops = (struct net_stack_ops){ &r->f, s_init, s_configure, s_dhcp, s_input, s_link, s_netif_up, s_address, s_tick,
+    r->ops = (struct net_stack_ops){ &r->f, s_init, s_configure, s_dhcp, s_input, s_link, s_netif_up, s_address, s_tick, s_busy,
                                      s_udp_open, s_udp_close, s_udp_send, s_udp_bc, s_dns_req, s_dns_res,
                                      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, s_lease, NULL, NULL, NULL };
     r->f.netif_is_up = true;
@@ -165,6 +167,25 @@ static void test_no_stack_is_inert(void)
     r.net.poll(r.net.ctx);
     net_glue_tick_100ms(&r.glue);
     net_glue_tick_1s(&r.glue);
+}
+
+/* A poll or a tick from inside a TCP callback must leave the stack alone: lwIP is in the middle of a segment. */
+static void test_busy_stack_is_left_alone(void)
+{
+    struct rig r;
+
+    rig_init(&r, true);
+    rx_put(&r, 0, 60, 0x0806);
+    r.f.busy = true;
+    r.net.poll(r.net.ctx);
+    net_glue_tick_100ms(&r.glue);
+    CHECK_EQ_INT(0, r.f.input_count);
+    CHECK_EQ_INT(0, r.f.ticks);
+    r.f.busy = false;
+    r.net.poll(r.net.ctx);                 /* the frame waited in the ring */
+    net_glue_tick_100ms(&r.glue);
+    CHECK_EQ_INT(1, r.f.input_count);
+    CHECK_EQ_INT(1, r.f.ticks);
 }
 
 static void test_rx_frames_reach_stack(void)
@@ -386,6 +407,7 @@ int main(void)
 {
     RUN(test_no_stack_is_inert);
     RUN(test_rx_frames_reach_stack);
+    RUN(test_busy_stack_is_left_alone);
     RUN(test_rx_burst_takes_several_descriptors);
     RUN(test_rx_ignored_when_ethernet_not_running);
     RUN(test_link_up_needs_all_three);

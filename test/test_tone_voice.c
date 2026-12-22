@@ -340,7 +340,7 @@ static void test_count_is_clamped(void)
 {
     struct tone_voices t;
     tone_voices_init(&t);
-    struct audio_tone_note n[2] = {{800, 0, 5}, {0, 0, 3}};
+    struct audio_tone_note n[TONE_VOICE_STEPS_MAX] = {{800, 0, 5}, {0, 0, 3}};
     tone_voices_start(&t, TONE_SLOT_REMOTE, n, 40);   /* above 16 steps: clamped */
     CHECK_EQ_INT(TONE_VOICE_STEPS_MAX, t.voice[TONE_SLOT_REMOTE].count);
     CHECK(tone_voices_playing(&t, TONE_SLOT_REMOTE));

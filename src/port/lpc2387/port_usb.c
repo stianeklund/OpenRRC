@@ -343,6 +343,8 @@ static void bus_reset_endpoints(void)
     reg_write(R_USB_DevIntEn, DEVINT_ENABLE);
 }
 
+static volatile bool g_release_lines;   /* set by a bus reset: the PC restarted and no longer holds RTS or DTR */
+
 static void handle_device_status(void)
 {
     uint32_t status = 0;
@@ -354,9 +356,14 @@ static void handle_device_status(void)
         g_hid_out_held = false;
         usb_cdc_bus_reset(&g_cdc);
         usb_device_bus_reset(&g_dev);
+        g_release_lines = true;
     }
-    if ((status & DEVICE_STATUS_SUSPEND_CHANGE) != 0 && (status & DEVICE_STATUS_SUSPEND) != 0) {
-        usb_device_suspend(&g_dev);
+    if ((status & DEVICE_STATUS_SUSPEND_CHANGE) != 0) {
+        if ((status & DEVICE_STATUS_SUSPEND) != 0) {
+            usb_device_suspend(&g_dev);
+        } else {
+            usb_device_resume(&g_dev);
+        }
     }
 }
 
@@ -610,9 +617,21 @@ static void refresh_ptt_sources(void)
     g_ptt.debug_level = g_app->debug_level;
 }
 
+static void release_ptt_and_cw(void)
+{
+    usb_cw_manual_set(&g_ptt, false);
+    usb_ptt_manual_set(&g_ptt, false);
+}
+
 void port_usb_tick_1ms(void)
 {
     usb_log_flush();
+    /* Deviation from v2.95, which keeps PTT and the CW key on through a bus reset (only a suspend clears them). */
+    if (g_release_lines) {
+        g_release_lines = false;
+        if (g_ptt.ptt != 0 || g_ptt.ptt_shadow != 0 || g_ptt.cw != 0)
+            release_ptt_and_cw();
+    }
     for (unsigned i = 0; i < 3; ++i) {
         usb_cdc_uart_binding_service(&g_cdc, &g_uart_binding[i]);
     }
@@ -625,8 +644,7 @@ bool port_usb_tick_100ms(void)
 {
     const bool expired = usb_device_tick_100ms(&g_dev);
     if (expired) {
-        usb_cw_manual_set(&g_ptt, false);
-        usb_ptt_manual_set(&g_ptt, false);
+        release_ptt_and_cw();
     }
     return expired;
 }

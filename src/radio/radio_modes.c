@@ -1450,7 +1450,48 @@ static void rt_pulse_off(void *ctx)
 
 static void rt_log(void *ctx, uint8_t tag, const char *line) { log_line(from_ctx(ctx), tag, line); }
 
-void radio_modes_rtp_timeout(struct radio_modes *rm)
+/* The PTT byte, the transmit shadow and the two "keyed by" marks, with the groups' copies: this can run while a group is
+ * entered (it hangs the call up from its periodic), and its export must not bring an old value back. */
+static void clear_ptt_state(struct radio_modes *rm)
+{
+    struct radioctrl *rc = &rm->rc;
+
+    rc->mute_flag = 0;
+    rc->tx_flag = false;
+    rc->ptt_by_keyer = false;
+    rc->ptt_by_rtp = false;
+    rm->fallback_a.ptt = 0;
+    rm->fallback_a.tx_memo = 0;
+    rm->fallback_a.ptt_keyer = 0;
+    rm->fallback_a.ptt_rtp = 0;
+    switch (rm->group) {
+    case RADIO_MODES_GROUP_A:
+        rm->m.a.ptt = 0;
+        rm->m.a.tx_memo = 0;
+        rm->m.a.ptt_keyer = 0;
+        rm->m.a.ptt_rtp = 0;
+        break;
+    case RADIO_MODES_GROUP_B:
+        rm->m.b.ptt_out = 0;
+        rm->m.b.tx_memo = 0;
+        rm->m.b.keyer_ptt = false;
+        rm->m.b.rtp_ptt = 0;
+        break;
+    case RADIO_MODES_GROUP_C:
+        rm->m.c.ptt_state = 0;
+        rm->m.c.ptt_out = 0;
+        rm->m.c.ptt_src_keyer = 0;
+        rm->m.c.ptt_src_rtp = 0;
+        break;
+    case RADIO_MODES_GROUP_D:
+        rm->m.d.ptt_active = false;
+        break;
+    case RADIO_MODES_GROUP_NONE:
+        break;
+    }
+}
+
+static void release_ptt(struct radio_modes *rm, const char *reason)
 {
     struct rtp_ptt_off_config cfg;
     struct rtp_ptt_off_hal hal;
@@ -1462,6 +1503,7 @@ void radio_modes_rtp_timeout(struct radio_modes *rm)
     cfg.com0_baud = (uint16_t)rm->set.com0_baud;
     cfg.head_flags = rm->group == RADIO_MODES_GROUP_A ? rm->m.a.ic_flags : 0;
     cfg.ic2725_variant = rm->rc.ic2725_flag;
+    cfg.reason = reason;
     hal.ctx = rm;
     hal.cancel_delayed_release = rt_cancel;
     hal.clear_tx_memo = rt_clear_tx;
@@ -1471,6 +1513,26 @@ void radio_modes_rtp_timeout(struct radio_modes *rm)
     hal.pulse_ptt_off = rt_pulse_off;
     hal.log = rt_log;
     rtp_ptt_off(&cfg, &hal);
+}
+
+void radio_modes_rtp_timeout(struct radio_modes *rm)
+{
+    if (rm->rc.cfg.control_panel)
+        return;
+    release_ptt(rm, NULL);
+    /* The stored PTT state is cleared too, so that the PTT flag of the next audio frame counts as a change. Deviation from
+     * v2.95, where the radio stays in receive until the operator lets go and presses again. */
+    clear_ptt_state(rm);
+}
+
+/* The end of a call releases the radio's PTT in every mode. Deviation from v2.95, where modes 7, 9 and 13 do not. */
+void radio_modes_call_ended(struct radio_modes *rm)
+{
+    const struct radioctrl *rc = &rm->rc;
+
+    if (rc->mute_flag != 0 || rc->tx_flag || rc->ptt_by_keyer || rc->ptt_by_rtp)
+        release_ptt(rm, "ptt off: call ended");
+    clear_ptt_state(rm);
 }
 
 void radio_modes_peer_announce(struct radio_modes *rm, bool is_nano, uint8_t peer_mode)
@@ -1506,11 +1568,14 @@ void radio_modes_cat_reply_seen(struct radio_modes *rm)
         rm->fallback_a.cat_reply_seen = true;
 }
 
-void radio_modes_udp_rx(struct radio_modes *rm, const uint8_t *data, size_t len, uint16_t src_port)
+void radio_modes_udp_rx(struct radio_modes *rm, const uint8_t *data, size_t len, const uint8_t src_ip[4], uint16_t src_port)
 {
     const uint8_t *cat = NULL;
     size_t cat_len = 0;
 
+    /* Deviation from v2.95, which takes radio commands and the send port from any sender. */
+    if (!radioctrl_from_peer(&rm->rc, src_ip))
+        return;
     switch (rm->group) {
     case RADIO_MODES_GROUP_A:
         enter_a(rm);

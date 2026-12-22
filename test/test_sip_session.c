@@ -73,7 +73,7 @@ static void setup(struct sip_session *s, struct fake *f, bool control_panel, con
 {
     memset(f, 0, sizeof *f);
     f->resolvable = true;
-    struct sip_session_hal hal = {f, f_send, f_raw, f_resolve, f_rtp_on, f_rtp_off, f_radio, NULL, f_log, NULL, NULL, f_watch, f_settle};
+    struct sip_session_hal hal = {f, f_send, f_raw, f_resolve, f_rtp_on, f_rtp_off, f_radio, NULL, f_log, NULL, NULL, f_watch, f_settle, NULL};
     struct sip_session_config cfg = {
         .id = {.user = "1258", .own_host = "", .ip = {10, 0, 0, 1}, .sip_port = 13000,
                .peer_sip_port = 13000, .control_panel = control_panel},
@@ -178,6 +178,7 @@ static void end_cause_of_each_call_end(void)
         (void)sip_session_second_tick(&s);
     CHECK_EQ_INT(SIP_STATE_ERROR, s.state);
     CHECK_EQ_INT(SIP_END_SIP_TIMEOUT, s.last_end);
+    CHECK_EQ_INT(1, f.rtp_off);
 
     answered_call(&s, &f);
     sip_session_rtp_timeout(&s);

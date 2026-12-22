@@ -51,7 +51,7 @@ static const struct rtp_ptt_off_hal HAL = {NULL, h_cancel, h_clear, h_bracket, h
 
 static void run(uint8_t mode)
 {
-    struct rtp_ptt_off_config cfg = {false, mode, 38400, 0x22, true};
+    struct rtp_ptt_off_config cfg = {false, mode, 38400, 0x22, true, NULL};
     memset(&f, 0, sizeof f);
     f.p326 = f.p130 = -1;
     rtp_ptt_off(&cfg, &HAL);
@@ -70,7 +70,7 @@ static void test_common_part(void)
 
 static void test_panel_does_nothing(void)
 {
-    struct rtp_ptt_off_config cfg = {true, 4, 9600, 0, false};
+    struct rtp_ptt_off_config cfg = {true, 4, 9600, 0, false, NULL};
     memset(&f, 0, sizeof f);
     f.p326 = -1;
     rtp_ptt_off(&cfg, &HAL);
@@ -85,7 +85,7 @@ static void test_per_mode(void)
     static const uint8_t head[4] = {0xfe, 0x11, 0x22, 0xfd};
     CHECK(f.bracket_len == 4 && memcmp(f.bracket, head, 4) == 0);
     CHECK_EQ_INT(-1, f.p326); /* the head frame replaces the pin write */
-    struct rtp_ptt_off_config cfg = {false, 2, 19200, 0x00, false};
+    struct rtp_ptt_off_config cfg = {false, 2, 19200, 0x00, false, NULL};
     memset(&f, 0, sizeof f);
     rtp_ptt_off(&cfg, &HAL);
     CHECK_EQ_INT(0x00, f.bracket[1]);
@@ -99,7 +99,7 @@ static void test_per_mode(void)
     static const uint8_t ic2725[5] = {0xfe, 0x08, 0x08, 0x08, 0xfd};
     CHECK(f.raw_len == 5 && memcmp(f.raw, ic2725, 5) == 0);
     CHECK_EQ_INT(-1, f.p326);
-    cfg = (struct rtp_ptt_off_config){false, 7, 38400, 0, false};
+    cfg = (struct rtp_ptt_off_config){false, 7, 38400, 0, false, NULL};
     memset(&f, 0, sizeof f);
     f.p326 = -1;
     rtp_ptt_off(&cfg, &HAL);

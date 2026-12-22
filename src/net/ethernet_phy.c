@@ -350,6 +350,11 @@ static void datapath_start(const struct eth_phy *e)
 
 static enum eth_status start(struct eth_phy *e);
 
+static bool is_ksz(const struct eth_phy *e)
+{
+    return e->phy == ETH_PHY_KSZ8041NL || e->phy == ETH_PHY_KSZ8031RNL || e->phy == ETH_PHY_KSZ8081RNA;
+}
+
 enum eth_status eth_start(struct eth_phy *e)
 {
     if (e == NULL) return ETH_ERR_INVALID;
@@ -385,6 +390,8 @@ static enum eth_status start(struct eth_phy *e)
         first_mode = ETH_MODE_AUTO;
     }
     TRY(eth_phy_configure(e, first_mode));
+    if (!is_ksz(e))
+        e->prefer = ETH_PREFER_IDLE;
     TRY(wait_ref_clock(e));   /* eth_phy_configure soft-resets the PHY */
 
     wr(e, ETH_REG_SA0, (uint32_t)e->mac[4] | ((uint32_t)e->mac[5] << 8));
@@ -552,11 +559,6 @@ enum eth_status eth_rx_poll(struct eth_phy *e, uint8_t *out, size_t capacity, st
 
 /* ---- link polling ---- */
 
-static bool is_ksz(const struct eth_phy *e)
-{
-    return e->phy == ETH_PHY_KSZ8041NL || e->phy == ETH_PHY_KSZ8031RNL || e->phy == ETH_PHY_KSZ8081RNA;
-}
-
 static bool speed_is_10m(enum eth_speed s) { return s == ETH_SPEED_10_HALF || s == ETH_SPEED_10_FULL; }
 static bool speed_is_100m(enum eth_speed s) { return s == ETH_SPEED_100_HALF || s == ETH_SPEED_100_FULL; }
 
@@ -567,6 +569,13 @@ static enum eth_status read_status(struct eth_phy *e, uint16_t *status)
     TRY(mdio_discard_read(e, MII_STATUS));
     TRY(mdio_discard_read(e, MII_STATUS));
     return eth_mdio_read(e, MII_STATUS, status);
+}
+
+/* Deviation from v2.95: the 10 Mbit preference works on the KSZ parts only. On a DM9161 v2.95
+ * gets no network with it; here the mode means plain auto-negotiation there. */
+static bool dm_autoneg(const struct eth_phy *e)
+{
+    return e->mode == ETH_MODE_AUTO || e->mode == ETH_MODE_AUTO_PREFER_10M;
 }
 
 static enum eth_status link_lost(struct eth_phy *e)
@@ -581,7 +590,7 @@ static enum eth_status link_lost(struct eth_phy *e)
             TRY(restart_autoneg(e, MII_ADVERTISE_ALL));
             e->prefer = ETH_PREFER_ARMED;
         }
-    } else if (e->mode == ETH_MODE_AUTO) {
+    } else if (dm_autoneg(e)) {
         TRY(eth_mdio_write(e, MII_CONTROL, MII_CONTROL_AUTONEG_RESTART));
     }
     emit(e, ETH_EVENT_LINK_LOST, true);
@@ -734,7 +743,7 @@ static enum eth_status dm_read_mdix(struct eth_phy *e)
 
 static enum eth_status poll_dm_down(struct eth_phy *e, uint16_t status)
 {
-    if (e->mode == ETH_MODE_AUTO) {
+    if (dm_autoneg(e)) {
         if ((status & MII_STATUS_LINK_AND_AUTONEG) == MII_STATUS_LINK_AND_AUTONEG) {
             uint16_t v;
             e->link_up = true;
@@ -916,8 +925,7 @@ const char *eth_speed_name(enum eth_speed speed)
     case ETH_SPEED_10_FULL: return "10FDX";
     case ETH_SPEED_100_HALF: return "100HDX";
     case ETH_SPEED_100_FULL: return "100FDX";
-    case ETH_SPEED_NONE:
-    case ETH_SPEED_MODE_QUIRK: break;
+    case ETH_SPEED_NONE: break;
     }
     return "?";
 }

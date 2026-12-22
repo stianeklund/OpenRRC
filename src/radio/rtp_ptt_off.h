@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Radio-unit reaction to a stalled RTP stream while in a call: release the radio's PTT.
+/* The complete PTT release of a radio unit, per program mode: when the RTP stream stalls in a call, and when a call ends.
  *
  * Why: the peer keys the radio through the audio stream, so if the stream stops while PTT is on, nothing would ever unkey it. */
 #ifndef RRC_RADIO_RTP_PTT_OFF_H
@@ -36,6 +36,7 @@ struct rtp_ptt_off_config {
     uint16_t com0_baud;     /* 16-bit field (38400 fits) */
     uint8_t head_flags;     /* mode 2 head flag bits other than PTT */
     bool ic2725_variant;    /* mode 7 variant that takes a key-up frame */
+    const char *reason;     /* log line; NULL = "ptt off: rtp timeout" */
 };
 
 void rtp_ptt_off(const struct rtp_ptt_off_config *cfg, const struct rtp_ptt_off_hal *hal);

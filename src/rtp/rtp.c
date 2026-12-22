@@ -228,6 +228,7 @@ bool rtp_enable(struct rtp *r, const uint8_t dest_ip[4], uint16_t remote_port,
     r->local_port = local_port;
     r->tx_ts = 0;
     r->rx_ssrc_changed = true;
+    r->ptt_seq_valid = false;
     r->rx_audio_skipped = false;
 
     if (!r->hal.udp_open(r->hal.ctx, local_port, r->tos)) {
@@ -279,6 +280,20 @@ void rtp_disable(struct rtp *r)
     r->tx_sending = NO_BUFFER;
     r->rx_track_valid = false;
     audio_lock(r, false);
+}
+
+enum { PTT_STALE_WINDOW = 32 };   /* packets */
+
+/* Deviation from v2.95, which takes the PTT state of every packet: a copy or a late packet from before the release keyed the
+ * transmitter again. Only a packet newer than the last one counts. The window is short, so a sender that starts its numbers
+ * over is believed again soon. */
+static bool ptt_is_stale(struct rtp *r, uint32_t ssrc, uint16_t seq)
+{
+    if (r->ptt_seq_valid && ssrc == r->rx_ssrc && (uint16_t)(r->ptt_seq - seq) < PTT_STALE_WINDOW)
+        return true;
+    r->ptt_seq = seq;
+    r->ptt_seq_valid = true;
+    return false;
 }
 
 static void apply_remote_ptt(struct rtp *r, uint8_t frame_flags)
@@ -649,7 +664,10 @@ bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
         return false;
     }
 
-    apply_remote_ptt(r, data[13]);
+    const uint32_t ssrc = load_be32(&data[8]);
+    const uint16_t seq = load_be16(&data[2]);
+    if (!ptt_is_stale(r, ssrc, seq))
+        apply_remote_ptt(r, data[13]);
     if (r->hal.link_lost_clear != NULL)
         r->hal.link_lost_clear(r->hal.ctx);
     r->rx_activity = RTP_RX_ACTIVITY_TICKS;
@@ -665,7 +683,6 @@ bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
     if (r->env->log_packets && (load_be16(&data[2]) & 0x3f) == 0)
         log_text(r, "rtp: packet received\n");
 
-    uint32_t ssrc = load_be32(&data[8]);
     const bool ssrc_changed = (ssrc != r->rx_ssrc);
     if (ssrc_changed) {
         r->rx_ssrc_changed = true;
@@ -679,7 +696,6 @@ bool rtp_receive(struct rtp *r, const uint8_t src_ip[4], uint16_t src_port,
     if (r->rx_audio_skipped)
         resume_after_audio_off(r);
 
-    const uint16_t seq = load_be16(&data[2]);
     const uint32_t ts = load_be32(&data[4]);
     const uint16_t frames = frame_samples(data);
     const uint8_t rate_khz = payload_rate_khz(pt);

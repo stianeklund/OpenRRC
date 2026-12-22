@@ -115,6 +115,13 @@ void usb_device_suspend(struct usb_device *d)
     d->disconnect_ticks = USB_DISCONNECT_TICKS;
 }
 
+void usb_device_resume(struct usb_device *d)
+{
+    log_text(d, 2, "usb: resumed");
+    d->connected = true;
+    d->disconnect_ticks = 0;
+}
+
 bool usb_device_tick_100ms(struct usb_device *d)
 {
     if (d->disconnect_ticks != 0 && --d->disconnect_ticks == 0) {

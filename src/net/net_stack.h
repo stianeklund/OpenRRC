@@ -26,6 +26,9 @@ struct net_stack_ops {
     bool (*netif_up)(void *ctx);                       /* interface administratively up */
     bool (*address)(void *ctx, uint8_t ip[4]);         /* the interface's IPv4 address, false while it has none */
     void (*tick_100ms)(void *ctx);                     /* the stack's periodic work */
+    /* true while the stack runs a TCP callback. lwIP keeps the segment being processed in globals, so another frame or a timer
+     * must not reach it then; net_glue skips both. NULL: never busy. UDP callbacks may nest (sip_settle_wait does). */
+    bool (*busy)(void *ctx);
 
     bool (*udp_open)(void *ctx, enum platform_socket s, uint16_t local_port, uint8_t tos);
     void (*udp_close)(void *ctx, enum platform_socket s);

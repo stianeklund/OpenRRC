@@ -5,7 +5,7 @@
 
 #include <string.h>
 
-enum { EINT_DTMF = 2 };
+enum { EINT_DTMF = 2, ISR_SETTLE_READS = 8 };
 
 static const unsigned line_eint[EXT_IO_LINE_COUNT] = { 0, 1, 3 };
 static const uint8_t line_pin_mask[EXT_IO_LINE_COUNT] = { EXT_IO_FIO2PIN1_IN0, EXT_IO_FIO2PIN1_IN1,
@@ -73,20 +73,29 @@ bool ext_io_enable_line(struct ext_io *e, enum ext_io_line line, uint8_t program
     return e->hal.install(e->hal.ctx, line_eint[line]);
 }
 
+/* Deviation from v2.95, where contact bounce can leave a paddle "closed": the level always follows the pin, also after two quick
+ * edges inside one interrupt. The pin is read again after the interrupt was cleared,
+ * so that an edge in between is not lost. The level starts as "open" and needs an edge: a mono plug that holds a contact closed at power-up
+ * does not transmit. */
 void ext_io_isr(struct ext_io *e, enum ext_io_line line)
 {
-    unsigned eint = line_eint[line];
-    bool rising = e->hal.polarity_rising(e->hal.ctx, eint);
+    const unsigned eint = line_eint[line];
+    bool high = ext_io_input_high(e, line);
+    for (int i = 0; i < ISR_SETTLE_READS; ++i) {
+        e->hal.set_polarity(e->hal.ctx, eint, !high);
+        e->hal.clear_int(e->hal.ctx, eint);
+        const bool now = ext_io_input_high(e, line);
+        if (now == high)
+            break;
+        high = now;
+    }
     if (e->debug_level >= EXT_IO_DEBUG_ISR) {
         char text[24];
-        (void)fmt_snprintf(text, sizeof text, "extio: EINT%u %s\n", eint, rising ? "high" : "low");
+        (void)fmt_snprintf(text, sizeof text, "extio: EINT%u %s\n", eint, high ? "high" : "low");
         log_line(e, text);
     }
-    /* The edge that fired is the one the polarity was armed for; arm the opposite one. */
-    e->hal.set_polarity(e->hal.ctx, eint, !rising);
-    e->level[line] = rising ? 1u : 0u;
+    e->level[line] = high ? 1u : 0u;
     ring_push(&e->ring[line], e->level[line]);
-    e->hal.clear_int(e->hal.ctx, eint);
 }
 
 void ext_io_queue_manually(struct ext_io *e)

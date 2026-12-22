@@ -37,15 +37,13 @@ enum eth_mode {
     ETH_MODE_AUTO_PREFER_10M = 5
 };
 
-/* Negotiated link. ETH_SPEED_MODE_QUIRK is only produced by a quirk
- * (DM9161 PHY with ETH_MODE_AUTO_PREFER_10M copies the raw mode value). */
+/* Negotiated link. */
 enum eth_speed {
     ETH_SPEED_NONE = 0,
     ETH_SPEED_10_HALF = 1,
     ETH_SPEED_10_FULL = 2,
     ETH_SPEED_100_HALF = 3,
-    ETH_SPEED_100_FULL = 4,
-    ETH_SPEED_MODE_QUIRK = 5
+    ETH_SPEED_100_FULL = 4
 };
 
 enum eth_prefer_state {

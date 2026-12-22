@@ -28,6 +28,7 @@ struct fake {
     int header_erases;
     int end_calls;
     int suspends;
+    int resumes;
     int armed;   /* 1 application, 2 bootloader */
     bool refuse_bootloader;
     int post_calls;
@@ -272,25 +273,9 @@ static void upload_headers(struct http_server *s, struct http_conn *c, const cha
                            const char *part_name);
 
 static void fk_suspend(void *ctx) { ++((struct fake *)ctx)->suspends; }
+static void fk_resume(void *ctx) { ++((struct fake *)ctx)->resumes; }
 
 /* Every call of the upload handler first lets the owner hang up an active call. */
-static void test_flash_upload_suspends_the_call(void)
-{
-    static struct fake f; memset(&f, 0, sizeof(f));
-    struct http_hal hal = make_hal(&f);
-    struct http_accounts acc = {0};
-    struct http_server s;
-    hal.suspend_call = fk_suspend;
-    http_server_init(&s, &hal, &acc, GET_TABLE, 2, POST_TABLE, 1);
-
-    struct http_conn *c = http_server_on_accept(&s, 1);
-    feed(&s, c, "POST /flash HTTP/1.0\r\n");
-    CHECK(f.suspends >= 1);
-    const int after_start = f.suspends;
-    feed(&s, c, "Content-Type: multipart/form-data; boundary=XYZ\r\n");
-    CHECK(f.suspends > after_start);
-}
-
 static void test_flash_bad_headers_do_not_touch_staging(void)
 {
     static struct fake f;
@@ -411,6 +396,89 @@ static void upload_headers(struct http_server *s, struct http_conn *c, const cha
     feed(s, c, "\r\n\r\n--B\r\n");
     feed(s, c, part_name);
     feed(s, c, "\r\n\r\n");
+}
+
+/* The running call ends only for a logged-in upload that sends data, and calls come back unless a new firmware is installed. */
+static void test_flash_upload_suspends_the_call(void)
+{
+    static struct fake f;
+    static const uint8_t bad[32] = {[3] = 32, [12] = FW_IMAGE_TYPE_APPLICATION, [13] = 1};
+    uint8_t good[32] = {[3] = 32, [12] = FW_IMAGE_TYPE_APPLICATION};
+    struct http_accounts acc = {0};
+    struct http_accounts locked = {0};
+    struct http_server s;
+    struct http_conn *c;
+
+    const uint32_t crc = crc32_raw(good + 16, 16);
+    good[4] = (uint8_t)(crc >> 24); good[5] = (uint8_t)(crc >> 16); good[6] = (uint8_t)(crc >> 8); good[7] = (uint8_t)crc;
+    strcpy(locked.primary_user, "admin");
+    strcpy(locked.primary_pass, "secret");
+
+    /* no login: the call goes on */
+    memset(&f, 0, sizeof f);
+    struct http_hal hal = make_hal(&f);
+    hal.suspend_call = fk_suspend;
+    hal.resume_call = fk_resume;
+    http_server_init(&s, &hal, &locked, GET_TABLE, 2, POST_TABLE, 1);
+    c = http_server_on_accept(&s, 1);
+    upload_headers(&s, c, "Content-Type: multipart/form-data; boundary=B", FW_HTTP_PART_FIRMWARE);
+    http_server_on_recv(&s, c, good, sizeof good);
+    http_server_on_close(&s, c);
+    CHECK_EQ_INT(0, f.suspends);
+    CHECK_EQ_INT(0, f.resumes);
+    CHECK(!f.erased);
+
+    /* sent by a page of another site: refused, the call goes on */
+    http_server_init(&s, &hal, &acc, GET_TABLE, 2, POST_TABLE, 1);
+    c = http_server_on_accept(&s, 1);
+    f.sent_len = 0;
+    memset(f.sent, 0, sizeof f.sent);
+    upload_headers(&s, c, "Host: 192.168.1.50\r\nOrigin: http://evil.example\r\n"
+                          "Content-Type: multipart/form-data; boundary=B", FW_HTTP_PART_FIRMWARE);
+    CHECK(strstr(f.sent, "403 Forbidden") != NULL);
+    CHECK(!s.upload.active);
+    http_server_on_recv(&s, c, good, sizeof good);
+    CHECK_EQ_INT(0, f.suspends);
+    CHECK(!f.erased);
+
+    /* headers only, then the browser goes away: the call goes on */
+    c = http_server_on_accept(&s, 1);
+    feed(&s, c, "POST /flash HTTP/1.0\r\nContent-Type: multipart/form-data; boundary=B\r\n");
+    CHECK_EQ_INT(0, f.suspends);
+    http_server_on_close(&s, c);
+    CHECK_EQ_INT(0, f.resumes);
+
+    /* refused file: suspended, then calls are allowed again */
+    c = http_server_on_accept(&s, 1);
+    upload_headers(&s, c, "Content-Type: multipart/form-data; boundary=B", FW_HTTP_PART_FIRMWARE);
+    CHECK_EQ_INT(0, f.suspends);
+    http_server_on_recv(&s, c, bad, sizeof bad);
+    CHECK(f.suspends >= 1);
+    CHECK_EQ_INT(0, f.resumes);
+    feed(&s, c, "\r\n--B--\r\n");
+    CHECK(!s.upload.active);
+    CHECK_EQ_INT(1, f.resumes);
+
+    /* connection lost in the middle */
+    memset(&f, 0, sizeof f);
+    http_server_init(&s, &hal, &acc, GET_TABLE, 2, POST_TABLE, 1);
+    c = http_server_on_accept(&s, 1);
+    upload_headers(&s, c, "Content-Type: multipart/form-data; boundary=B", FW_HTTP_PART_FIRMWARE);
+    http_server_on_recv(&s, c, good, 20);
+    CHECK_EQ_INT(0, f.resumes);
+    http_server_on_close(&s, c);
+    CHECK_EQ_INT(1, f.resumes);
+
+    /* accepted: the unit restarts into the new firmware, no new call before that */
+    memset(&f, 0, sizeof f);
+    http_server_init(&s, &hal, &acc, GET_TABLE, 2, POST_TABLE, 1);
+    c = http_server_on_accept(&s, 1);
+    upload_headers(&s, c, "Content-Type: multipart/form-data; boundary=B", FW_HTTP_PART_FIRMWARE);
+    http_server_on_recv(&s, c, good, sizeof good);
+    feed(&s, c, "\r\n--B--\r\n");
+    CHECK_EQ_INT(1, f.armed);
+    CHECK(f.suspends >= 1);
+    CHECK_EQ_INT(0, f.resumes);
 }
 
 static void test_flash_bad_image_reports_validator_text(void)

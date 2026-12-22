@@ -495,6 +495,21 @@ static void test_bus_reset_and_disconnect(void)
     }
     CHECK(usb_device_connected(&d));
 
+    /* A resume does the same, also after the countdown ended. */
+    usb_device_suspend(&d);
+    usb_device_resume(&d);
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!usb_device_tick_100ms(&d));
+    }
+    CHECK(usb_device_connected(&d));
+    usb_device_suspend(&d);
+    for (int i = 0; i < 10; ++i) {
+        (void)usb_device_tick_100ms(&d);
+    }
+    CHECK(!usb_device_connected(&d));
+    usb_device_resume(&d);
+    CHECK(usb_device_connected(&d));
+
     /* Not connected until the first reset. */
     struct usb_device e;
     usb_device_init(&e, NULL, NULL, NULL);

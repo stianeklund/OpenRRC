@@ -670,11 +670,15 @@ static void test_flush_and_info(void)
     p.idle_flag = true;
     p.tx_read = 3;
     p.tx_write = 9;
+    p.tx_count = 6;
+    m.ier |= 0x02;
     uart_port_flush(&p);
     CHECK_EQ_INT(0, p.rx_count);
     CHECK(p.idle_latch);
     CHECK_EQ_INT(0, p.tx_read);
     CHECK_EQ_INT(0, p.tx_write);
+    CHECK_EQ_INT(0, p.tx_count);        /* nothing old goes out afterwards */
+    CHECK_EQ_INT(0, m.ier & 0x02);
 
     CHECK_EQ_INT(28, uart_info(UART_ID_2)->vic_irq);
     CHECK_EQ_INT(29, uart_info(UART_ID_3)->vic_irq);

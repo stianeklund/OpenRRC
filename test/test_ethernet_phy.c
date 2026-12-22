@@ -191,7 +191,7 @@ static void identification(void)
     CHECK_EQ_STR("error", eth_phy_name(ETH_PHY_NONE));
     CHECK_EQ_STR("10HDX", eth_speed_name(ETH_SPEED_10_HALF));
     CHECK_EQ_STR("100FDX", eth_speed_name(ETH_SPEED_100_FULL));
-    CHECK_EQ_STR("?", eth_speed_name(ETH_SPEED_MODE_QUIRK));
+    CHECK_EQ_STR("?", eth_speed_name((enum eth_speed)5));
     CHECK_EQ_STR("MDI", eth_mdix_name(false));
     CHECK_EQ_STR("MDI-X", eth_mdix_name(true));
 }
@@ -362,14 +362,14 @@ static void start_sequence(void)
     CHECK_EQ_INT(0x7fe03fc0u, ETH_RX_DESCRIPTORS);
     CHECK_EQ_INT(0x7fe03fe0u, ETH_RX_STATUS_ARRAY);
 
-    /* Module-id workaround and prefer-10M arming. */
+    /* Module-id workaround. The 10 Mbit preference is not armed on a DM PHY. */
     rig_init_phy(&r, ETH_PHY_DM9161B, ETH_MODE_AUTO_PREFER_10M, 0);
     r.f.regs[ETH_REG_MODULE_ID] = 0x39022000;
     CHECK_EQ_INT(ETH_OK, eth_start(&r.e));
     CHECK_EQ_INT(0x50151105, r.f.regs[ETH_REG_PINSEL2]);
     CHECK_EQ_INT(ETH_EVENT_PIN_WORKAROUND, r.f.events[0].kind);
-    CHECK_EQ_INT(ETH_PREFER_ARMED, r.e.prefer);
-    CHECK(eth_prefer_pending(&r.e));
+    CHECK_EQ_INT(ETH_PREFER_IDLE, r.e.prefer);
+    CHECK(!eth_prefer_pending(&r.e));
     /* Start-up negotiates plain auto, not the 10M-only advertisement. */
     CHECK_EQ_INT(0x01e1, r.f.writes[1].value);
     CHECK_EQ_INT(ETH_MODE_AUTO_PREFER_10M, r.e.mode);
@@ -656,13 +656,25 @@ static void link_dm_forced(void)
     CHECK(!r.e.link_up);
     CHECK_EQ_INT(0, r.f.write_count);
 
-    /* Prefer-10M on a DM PHY copies the raw mode value as the speed (a quirk this test pins). */
+    /* Prefer-10M on a DM PHY is plain auto-negotiation, and the network is not held back (deviation from v2.95). */
     rig_init_phy(&r, ETH_PHY_DM9161A, ETH_MODE_AUTO_PREFER_10M, 7);
     (void)eth_start(&r.e);
-    r.f.phy[1] = 0x0004;
+    r.f.phy[1] = 0x0004;              /* link, negotiation not finished: not up yet */
     (void)eth_link_poll(&r.e);
-    CHECK_EQ_INT(ETH_SPEED_MODE_QUIRK, r.e.speed);
-    CHECK(eth_prefer_pending(&r.e)); /* never leaves ARMED on a DM PHY */
+    CHECK(!r.e.link_up);
+    r.f.phy[1] = 0x0024;
+    r.f.phy[0x11] = 0x8000;
+    (void)eth_link_poll(&r.e);
+    CHECK(r.e.link_up);
+    CHECK_EQ_INT(ETH_SPEED_100_FULL, r.e.speed);
+    CHECK(!eth_prefer_pending(&r.e));
+    clear_log(&r);
+    r.f.phy[1] = 0;                   /* loss: negotiate again */
+    (void)eth_link_poll(&r.e);
+    {
+        const struct mdio_write w[] = {{0, 0x1200}};
+        check_writes(&r, w, 1);
+    }
     CHECK_EQ_INT(0, r.f.led_changes);
 }
 

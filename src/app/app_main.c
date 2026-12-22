@@ -194,6 +194,7 @@ static void task_rtp_timeout(void *ctx)
         if (a->sip.state == SIP_STATE_IN_CALL) {
             status_led_set(&a->led, STATUS_LED_AUDIO, STATUS_LED_PATTERN_ON);
             radio_modes_rtp_timeout(&a->radio);
+            cw_keyer_abort(&a->keyer);
         } else {
             status_led_set(&a->led, STATUS_LED_AUDIO, STATUS_LED_PATTERN_OFF);
         }
@@ -275,7 +276,6 @@ static const struct uart_hal *uart_hw(const struct app *a, enum uart_id id) { re
 /* ext_io */
 static uint8_t ext_port2_byte1(void *c) { const struct app *a = c; return a->hw->ext_io.read_port2_byte1(a->hw->ext_io.ctx); }
 static uint8_t ext_port2_byte0(void *c) { const struct app *a = c; return a->hw->ext_io.read_port2_byte0(a->hw->ext_io.ctx); }
-static bool ext_polarity(void *c, unsigned n) { const struct app *a = c; return a->hw->ext_io.polarity_rising(a->hw->ext_io.ctx, n); }
 static void ext_set_polarity(void *c, unsigned n, bool r) { const struct app *a = c; a->hw->ext_io.set_polarity(a->hw->ext_io.ctx, n, r); }
 static void ext_clear(void *c, unsigned n) { const struct app *a = c; a->hw->ext_io.clear_int(a->hw->ext_io.ctx, n); }
 static void ext_edge(void *c, unsigned n, bool r) { const struct app *a = c; a->hw->ext_io.configure_edge(a->hw->ext_io.ctx, n, r); }
@@ -347,8 +347,9 @@ static void rtp_ptt_clear(void *c)
 {
     struct app *a = c;
 
-    a->radio.rc.mute_flag = 0;
-    a->radio.rc.tx_flag = false;
+    /* The radio first: it needs to know that it was transmitting. */
+    radio_modes_call_ended(&a->radio);
+    cw_keyer_abort(&a->keyer);
 }
 
 /* radioctrl_hal */
@@ -578,11 +579,16 @@ void app_debug_com_trace_set(struct app *a, unsigned port, bool on)
 
 void app_suspend_call(struct app *a)
 {
-    if (a->sip.state != SIP_STATE_IN_CALL)
-        return;
     a->radio.env.inhibit_connect = true;
     a->radio.env.call_inhibit = true;
-    sip_session_command(&a->sip, SIP_CMD_HANGUP, NULL);
+    if (a->sip.state == SIP_STATE_IN_CALL)
+        sip_session_command(&a->sip, SIP_CMD_HANGUP, NULL);
+}
+
+void app_resume_call(struct app *a)
+{
+    a->radio.env.inhibit_connect = false;
+    a->radio.env.call_inhibit = false;
 }
 
 /* discovery */
@@ -1061,7 +1067,7 @@ static void boot_discovery(struct app *a)
 static void boot_services(struct app *a)
 {
     const struct platform_services_hal *sv = &a->hw->services;
-    struct ext_io_hal eh = {a, ext_port2_byte1, ext_port2_byte0, ext_polarity, ext_set_polarity, ext_clear,
+    struct ext_io_hal eh = {a, ext_port2_byte1, ext_port2_byte0, ext_set_polarity, ext_clear,
                             ext_edge, ext_install, ext_irq, ext_send, app_log_hook};
     const uint8_t mode = num8(a, SETTING_MODE);
     uint8_t server[4];
@@ -1232,7 +1238,7 @@ void app_udp_rx(struct app *a, enum platform_socket socket, const uint8_t src_ip
         (void)rtp_receive(&a->rtp, src_ip, src_port, data, len);
         break;
     case PLATFORM_SOCKET_RADIO:
-        radio_modes_udp_rx(&a->radio, data, len, src_port);
+        radio_modes_udp_rx(&a->radio, data, len, src_ip, src_port);
         break;
     case PLATFORM_SOCKET_ANTENNA_SWITCH:
         radioctrl_switch_receive(&a->radio.rc, data, len, src_ip, src_port);

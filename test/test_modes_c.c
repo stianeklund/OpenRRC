@@ -684,6 +684,23 @@ static void test_yaesu_unit_special(void)
 
 /* ---- K3 translator ----------------------------------------------------------------- */
 
+/* A line longer than the copy that is parsed: cut and terminated (found by the address sanitizer when it is not). */
+static void test_long_lines_are_terminated(void)
+{
+    struct mc_ctx c;
+
+    memset(&c, 0, sizeof c);
+    for (size_t n = 18; n <= 50; ++n) {
+        uint8_t buf[MC_LINE_CAP] = {0};
+        memset(buf, '1', n);
+        memcpy(buf, "ID", 2);
+        (void)mc_yaesu_translate(&c, true, buf, n);
+        memset(buf, '1', n);
+        memcpy(buf, "ID", 2);
+        CHECK_EQ_INT(0, (int)mc_k3_translate(&c, true, buf, n));   /* no K3 identification */
+    }
+}
+
 static void test_k3(void)
 {
     struct fake f;
@@ -1898,6 +1915,7 @@ int main(void)
     RUN(test_yaesu_unit);
     RUN(test_yaesu_unit_special);
     RUN(test_k3);
+    RUN(test_long_lines_are_terminated);
     RUN(test_mode10_serial_unit);
     RUN(test_mode10_serial_frames);
     RUN(test_mode14_serial);

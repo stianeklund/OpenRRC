@@ -380,7 +380,11 @@ void uart_port_flush(struct uart_port *p)
     const bool usb = uart_port_usb_mode(p);
     if (usb) {
         usb_lock(p);
+    } else {
+        ier_clear(p, UART_IER_THRE);   /* the next byte written switches it on again */
     }
+    /* The count is cleared with the indexes: a count left over would send old bytes again. */
+    p->tx_count = 0;
     p->tx_read = 0;
     p->tx_write = 0;
     if (usb) {

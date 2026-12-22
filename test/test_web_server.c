@@ -1364,6 +1364,72 @@ static void test_import_valid_file_replaces_settings_and_saves_with_backup(void)
     free(f);
 }
 
+/* No answer slot, or a failed save: the running settings stay as they were. */
+static void test_import_that_cannot_finish_changes_nothing(void)
+{
+    struct fake *f = alloc_fake(4096);
+    struct settings other = f->settings;
+    settings_set_string(&other, SETTING_UNIT_ID, "Imported");
+    settings_seal(&other, true);
+    uint8_t file[SETTINGS_FILE_SIZE];
+    settings_file_build(file, sizeof file, &other);
+    const struct settings before = f->settings;
+    static uint8_t req[4096];
+    size_t n = multipart(req, file, sizeof file, "BB");
+
+    f->save_fail = 1;
+    feed(f, web_server_accept(&f->web, 0), req, n);
+    CHECK(strstr(answer(f, 0), "Saving the settings failed.") != NULL);
+    CHECK(memcmp(before.raw, f->settings.raw, sizeof before.raw) == 0);
+
+    f->save_fail = 0;
+    for (size_t i = 0; i < f->web.env.snapshot_count; ++i)
+        f->web.snapshot_used[i] = true;
+    feed(f, web_server_accept(&f->web, 1), req, n);
+    CHECK(strstr(answer(f, 1), "503") != NULL);
+    CHECK(memcmp(before.raw, f->settings.raw, sizeof before.raw) == 0);
+    CHECK_EQ_INT(0, f->saves);
+    CHECK(f->web.post.kind == WEB_POST_NONE);
+    free(f);
+}
+
+/* A page of another site can send forms and links with the login the browser remembers; they must not act. */
+static void test_requests_from_another_site_do_not_act(void)
+{
+    static const struct { const char *headers; bool ok; } cases[] = {
+        { "Host: 192.168.1.50\r\nOrigin: http://192.168.1.50\r\nReferer: http://192.168.1.50/settings.htm?P1\r\n", true },
+        { "Origin: https://Rig.example:8080\r\nHost: rig.example:8080\r\n", true },
+        { "Host: 192.168.1.50\r\n", true },                                  /* a program */
+        { "Host: 192.168.1.50\r\nReferer: \r\n", true },
+        { "Host: 192.168.1.50\r\nOrigin: http://evil.example\r\n", false },
+        { "Host: 192.168.1.50\r\nOrigin: http://192.168.1.50.evil.example\r\n", false },
+        { "Host: 192.168.1.50\r\nOrigin: http://192.168.1.50:81\r\n", false },
+        { "Host: 192.168.1.50\r\nOrigin: null\r\n", false },
+        { "Host: 192.168.1.50\r\nreferer: http://evil.example/192.168.1.50\r\n", false },
+        { "Host: 192.168.1.50\r\nOrigin: http://evil.example\r\nReferer: http://192.168.1.50/\r\n", false },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const int n = cases[i].ok ? 1 : 0;
+        struct fake *f = alloc_fake(4096);
+        get(f, 0, "/restart.htm?now", cases[i].headers);
+        CHECK_EQ_INT(n, f->restarts);
+        CHECK((strstr(answer(f, 0), "403 Forbidden") == NULL) == cases[i].ok);
+        get(f, 1, "/apply.htm", cases[i].headers);
+        CHECK_EQ_INT(n, f->saves);
+        get(f, 2, "/status.htm?P=Connect", cases[i].headers);
+        CHECK_EQ_INT(n, f->toggles);
+        free(f);
+
+        f = alloc_fake(4096);
+        get(f, 0, "/status.htm", cases[i].headers);        /* a link that only shows a page works from anywhere */
+        CHECK(strstr(answer(f, 0), "SIP session") != NULL);
+        post_form(f, 1, "/profilesPOST", "x=1", cases[i].headers);
+        CHECK_EQ_INT(n, f->saves);
+        CHECK((strstr(answer(f, 1), "403 Forbidden") == NULL) == cases[i].ok);
+        free(f);
+    }
+}
+
 static void test_import_bad_file_reports_firmware_text_and_changes_nothing(void)
 {
     struct fake *f = alloc_fake(4096);
@@ -1502,6 +1568,8 @@ int main(void)
     RUN(test_unknown_post_path_is_404);
     RUN(test_import_valid_file_replaces_settings_and_saves_with_backup);
     RUN(test_import_bad_file_reports_firmware_text_and_changes_nothing);
+    RUN(test_import_that_cannot_finish_changes_nothing);
+    RUN(test_requests_from_another_site_do_not_act);
     RUN(test_import_too_small_and_split_across_packets);
     RUN(test_import_needs_the_login);
     RUN(test_import_over_staging_size_sends_no_answer);

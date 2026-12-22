@@ -5,7 +5,7 @@
  *
  * Two functions here re-enter the main loop from inside a SIP callback:
  *   sip_resolve      spins the network (net poll, the 100 ms DNS service, watchdog feed, idle) for up to 5 s while it waits for
- *                    a DNS answer, and
+ *                    a DNS answer. Only a command of this unit (a call, a registration) waits; a received datagram never does.
  *   sip_settle_wait  calls app_poll() until the 10 ms radio tick has counted the settle delay down.
  * A datagram that arrives during either wait is dropped (sip_receiving, see app_sip_receive); SIP over UDP retransmits. */
 #include "app/app_internal.h"
@@ -23,8 +23,29 @@ _Static_assert((int)STUN_HOST_MAX == (int)SETTINGS_HOST_MAX, "the STUN host buff
 /* sip_session */
 static bool sip_resolve(void *c, const char *host, uint8_t ip[4]);
 
-static void refresh_sip_local_ip(struct app *a)
+/* The address of `host` if it is known already; otherwise the lookup starts and a later call finds it. */
+static bool sip_resolve_cached(struct app *a, const char *host, uint8_t ip[4])
 {
+    const struct platform_net_hal *net = &a->hw->net;
+
+    if (ipv4_parse(host, ip))
+        return true;
+    if (net->dns_lookup != NULL) {
+        if (net->dns_lookup(net->ctx, host, ip))
+            return true;
+        if (net->dns_idle == NULL || net->dns_idle(net->ctx))
+            net->dns_request(net->ctx, host);
+        return false;
+    }
+    net->dns_request(net->ctx, host);
+    return net->dns_result(net->ctx, ip);
+}
+
+/* The address this unit names in its SIP messages: "Extern IP/Host", else its own. Deviation from v2.95, which waits for the
+ * DNS server on every datagram: only an outgoing call waits (`wait`). Until the name is known the address used before stays. */
+static void refresh_sip_local_ip(struct app *a, bool wait)
+{
+    const bool was_local = memcmp(a->sip.cfg.id.ip, a->local_ip, 4) == 0;
     char extern_host[STUN_HOST_MAX + 1];
     uint8_t ip[4];
 
@@ -33,18 +54,55 @@ static void refresh_sip_local_ip(struct app *a)
     settings_get_extern_host(&a->settings, extern_host);
     if (extern_host[0] != '\0') {
         uint8_t resolved[4];
-        if (sip_resolve(a, extern_host, resolved))
+        if (wait ? sip_resolve(a, extern_host, resolved) : sip_resolve_cached(a, extern_host, resolved))
             memcpy(ip, resolved, 4);
+        else if (!was_local)
+            memcpy(ip, a->sip.cfg.id.ip, 4);
     }
     memcpy(a->sip.cfg.id.ip, ip, 4);
 }
 
-static void sip_fill_local(struct app *a, struct sip_local *l, char realm[17], char nonce[MD5_HEX_LEN + 1])
+enum { NONCE_WINDOW_SHIFT = 16 };   /* a nonce is accepted in the 65 s window it was issued in and in the next one */
+
+/* The nonce for a caller at `ip` in a time window. Deviation from v2.95, which accepts any nonce
+ * that comes back: with a key drawn once per boot, a nonce can be checked without storing it, and a caller that
+ * floods the unit with INVITEs cannot push out the nonce of another. The board has no entropy source; the key comes from
+ * the millisecond of the first challenge and the noise of the ADC inputs, enough to differ from boot to boot. */
+static void caller_nonce(struct app *a, const uint8_t ip[4], uint32_t window, char nonce[MD5_HEX_LEN + 1])
 {
     uint8_t secret[4];
-    uint32_t t = a->timers.sip_nonce_secret;
 
-    refresh_sip_local_ip(a);
+    if (a->sip_nonce_key == 0) {
+        uint32_t seed = a->uptime_ms;
+
+        for (unsigned ch = 0; ch < ADC_CHANNEL_COUNT; ++ch)
+            seed = seed * 0x01000193u + adc_read(&a->hw->adc, ch);
+        a->sip_nonce_key = seed != 0 ? seed : 1u;
+    }
+    const uint32_t t = a->sip_nonce_key ^ (window * 0x9e3779b1u);
+    secret[0] = (uint8_t)t;
+    secret[1] = (uint8_t)(t >> 8);
+    secret[2] = (uint8_t)(t >> 16);
+    secret[3] = (uint8_t)(t >> 24);
+    sip_digest_server_nonce(nonce, settings_mac(&a->settings), ip, secret);
+}
+
+static bool sip_nonce_valid(void *c, const char *nonce, const uint8_t ip[4])
+{
+    struct app *a = c;
+    const uint32_t window = a->uptime_ms >> NONCE_WINDOW_SHIFT;
+    char expected[MD5_HEX_LEN + 1];
+
+    caller_nonce(a, ip, window, expected);
+    if (strcmp(nonce, expected) == 0)
+        return true;
+    caller_nonce(a, ip, window - 1u, expected);
+    return strcmp(nonce, expected) == 0;
+}
+
+static void sip_fill_local(struct app *a, const struct sip_peer *to, struct sip_local *l, char realm[17], char nonce[MD5_HEX_LEN + 1])
+{
+    refresh_sip_local_ip(a, false);
     memset(l, 0, sizeof *l);
     memcpy(l->mac, settings_mac(&a->settings), 6);
     l->mode = num8(a, SETTING_MODE);
@@ -56,11 +114,7 @@ static void sip_fill_local(struct app *a, struct sip_local *l, char realm[17], c
     l->digest_username = a->sip_user;
     l->digest_password = settings_sip_digest_secret(&a->settings);
     (void)fmt_snprintf(realm, 17, "%u.%u.%u.%u", l->ip[0], l->ip[1], l->ip[2], l->ip[3]);
-    secret[0] = (uint8_t)t;
-    secret[1] = (uint8_t)(t >> 8);
-    secret[2] = (uint8_t)(t >> 16);
-    secret[3] = (uint8_t)(t >> 24);
-    sip_digest_server_nonce(nonce, l->mac, l->ip, secret);
+    caller_nonce(a, to->ip, a->uptime_ms >> NONCE_WINDOW_SHIFT, nonce);
     l->server_realm = settings_sip_realm(&a->settings);
     if (l->server_realm[0] == '\0')
         l->server_realm = realm;
@@ -75,7 +129,7 @@ static void sip_tx(void *c, const struct sip_peer *to, const struct sip_msg *msg
     char nonce[MD5_HEX_LEN + 1];
     size_t n;
 
-    sip_fill_local(a, &local, realm, nonce);
+    sip_fill_local(a, to, &local, realm, nonce);
     n = sip_build(a->sip_text, sizeof a->sip_text, msg, &local);
     if (n != 0)
         (void)a->hw->net.udp_send(a->hw->net.ctx, PLATFORM_SOCKET_SIP, to->ip, to->port,
@@ -179,7 +233,7 @@ static int rm_sip_command(void *c, int cmd, const char *arg)
 {
     struct app *a = c;
 
-    refresh_sip_local_ip(a);
+    refresh_sip_local_ip(a, cmd == SIP_CMD_CALL);
     sip_session_command(&a->sip, (enum sip_command)cmd, arg);
     return (int)a->sip.state;
 }
@@ -255,8 +309,6 @@ static void sip_event(void *ctx, enum sip_parse_event event, int value, int extr
     }
 }
 
-static bool hook_resolve(void *c, const char *name, uint8_t ip[4]) { return sip_resolve(c, name, ip); }
-
 /* ---- STUN service ---- */
 
 void app_sip_stun_start(struct app *a)
@@ -291,7 +343,7 @@ void app_sip_stun_tick(struct app *a)
 void app_sip_boot(struct app *a)
 {
     struct sip_session_hal hal = {a, sip_tx, sip_tx_raw, sip_resolve, sip_rtp_on, sip_rtp_off, sip_radio_data, sip_debug_level, app_log_hook, sip_peer_ip, sip_extern_host,
-                                  sip_rtp_watch, sip_settle_wait};
+                                  sip_rtp_watch, sip_settle_wait, sip_nonce_valid};
     struct sip_session_config cfg;
 
     memset(&cfg, 0, sizeof cfg);
@@ -324,16 +376,16 @@ void app_sip_receive(struct app *a, const uint8_t src_ip[4], uint16_t src_port, 
     if (a->sip_receiving)
         return;
     a->sip_receiving = true;
-    /* Copy first: `data` is the port's shared UDP buffer, and the refresh
-     * below can wait for DNS with the network polled, which may deliver the next datagram into it. */
+    /* Copy first: `data` is the port's shared UDP buffer, and the settle wait polls the network, which may deliver the
+     * next datagram into it. */
     memcpy(a->sip_rx, data, len);
     a->sip_rx[len] = '\0';
-    refresh_sip_local_ip(a);
+    refresh_sip_local_ip(a, false);
     memcpy(peer.ip, src_ip, 4);
     peer.port = src_port;
     memset(&hooks, 0, sizeof hooks);
-    hooks.resolver.resolve = hook_resolve;
-    hooks.resolver.ctx = a;
+    /* Deviation from v2.95: no resolver. It looks up every host name in Via, From, To and Contact, so one datagram of a
+     * stranger could hold the main loop for minutes. Replies go to the sender's address; no name in a message is needed. */
     hooks.on_event = sip_event;
     hooks.event_ctx = a;
     (void)sip_transport_receive(&a->sip, a->sip_rx, len, &peer, &hooks);

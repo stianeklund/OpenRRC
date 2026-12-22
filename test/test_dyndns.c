@@ -264,6 +264,50 @@ static void test_a_changed_address_updates_the_provider(void)
     CHECK_EQ_INT((int)DYNDNS_ERR_NO_UPDATE_NEEDED, (int)d.last_error);
 }
 
+/* The provider's headers and its verdict in separate segments: the verdict counts. */
+static void test_a_split_provider_answer_is_joined(void)
+{
+    struct net_fake nf;
+    struct dyndns d;
+    static const char answer[] = "HTTP/1.0 200 OK\r\n\r\n<body>Current IP Address: 203.0.113.9</body>";
+
+    fake_init(&nf, &d);
+    reach_state(&d, DYNDNS_CHECK_CONNECTING);
+    tcp_client_on_connected(&d.tcp, 0);
+    ticks(&d, 1);
+    tcp_client_on_sent(&d.tcp, d.request_len);
+    ticks(&d, 1);
+    tcp_client_on_recv(&d.tcp, (const uint8_t *)answer, sizeof answer - 1, 0);
+    ticks(&d, 1);
+    reach_state(&d, DYNDNS_UPDATE_CONNECTING);
+    tcp_client_on_connected(&d.tcp, 0);
+    ticks(&d, 1);
+    tcp_client_on_sent(&d.tcp, d.request_len);
+    ticks(&d, 1);
+    tcp_client_on_recv(&d.tcp, (const uint8_t *)"HTTP/1.0 200 OK\r\n", 17, 0);
+    ticks(&d, 1);
+    CHECK_EQ_INT((int)DYNDNS_UPDATE_WAIT_ANSWER, (int)d.state);
+    tcp_client_on_recv(&d.tcp, (const uint8_t *)"\r\n", 2, 0);
+    ticks(&d, 1);
+    CHECK_EQ_INT((int)DYNDNS_UPDATE_WAIT_ANSWER, (int)d.state);
+    tcp_client_on_recv(&d.tcp, (const uint8_t *)"good 203.0.113.9", 16, 0);
+    ticks(&d, 1);
+    CHECK_EQ_INT((int)DYNDNS_UPDATE_CLOSE, (int)d.state);
+    CHECK_EQ_INT((int)DYNDNS_ERR_NO_UPDATE_NEEDED, (int)d.last_error);
+}
+
+static void test_an_interval_above_18_hours_is_kept(void)
+{
+    struct net_fake nf;
+    struct dyndns d;
+
+    fake_init(&nf, &d);
+    nf.cfg.check_interval_minutes = 1440;
+    ticks(&d, 91);
+    CHECK_EQ_INT(86400, (int)d.reload);
+    CHECK_EQ_INT(86400, (int)d.prescaler);
+}
+
 static void test_an_unanswered_lookup_times_out_into_idle(void)
 {
     struct net_fake nf;
@@ -396,6 +440,8 @@ int main(void)
     RUN(test_a_control_panel_never_runs_it);
     RUN(test_an_unchanged_address_ends_in_close);
     RUN(test_a_changed_address_updates_the_provider);
+    RUN(test_a_split_provider_answer_is_joined);
+    RUN(test_an_interval_above_18_hours_is_kept);
     RUN(test_an_unanswered_lookup_times_out_into_idle);
     RUN(test_console_text_follows_the_debug_level);
     RUN(test_rejected_settings_say_why);

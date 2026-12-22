@@ -15,7 +15,8 @@ enum {
     ACCEPTED_PRIO = 1        /* lowest: a newer connection may evict it */
 };
 
-enum slot_state { SLOT_FREE, SLOT_OPEN, SLOT_DEAD };
+/* CLOSING: closed for the application, but lwIP had no memory for the FIN; the poll callback tries again. */
+enum slot_state { SLOT_FREE, SLOT_OPEN, SLOT_DEAD, SLOT_CLOSING };
 
 struct slot {
     struct tcp_pcb *pcb;
@@ -94,8 +95,38 @@ static void detach(struct tcp_pcb *pcb)
     tcp_poll(pcb, NULL, 0);
 }
 
-/* One per running lwIP callback, on the C stack. They nest when a consumer polls the network from inside a callback (telnet
- * output back-pressure, a DNS wait), so an abort marks every running callback of that pcb, not only the innermost. */
+static err_t closing_poll(void *arg, struct tcp_pcb *pcb);
+static void closing_err(void *arg, err_t err);
+
+static void attach_closing(struct tcp_pcb *pcb, struct slot *s)
+{
+    s->state = SLOT_CLOSING;
+    tcp_arg(pcb, s);                              /* detach() ran: data that still arrives is thrown away */
+    tcp_err(pcb, closing_err);
+    tcp_poll(pcb, closing_poll, POLL_INTERVAL);
+}
+
+/* Never an abort here: lwIP 1.2 goes on using the pcb after a poll callback. */
+static err_t closing_poll(void *arg, struct tcp_pcb *pcb)
+{
+    struct slot *s = arg;
+
+    detach(pcb);
+    if (tcp_close(pcb) == ERR_OK)
+        release(s);
+    else
+        attach_closing(pcb, s);
+    return ERR_OK;
+}
+
+static void closing_err(void *arg, err_t err)
+{
+    (void)err;
+    release(arg);
+}
+
+/* One per running lwIP callback, on the C stack. net_glue does not run the network while one is active (op_busy); should a
+ * consumer reach lwIP again all the same, an abort marks every running callback of that pcb, not only the innermost. */
 struct callback_frame {
     const struct tcp_pcb *pcb;
     bool aborted;
@@ -109,6 +140,16 @@ static void callback_begin(struct callback_frame *f, struct tcp_pcb *pcb)
     f->outer = g_tcp.callback;
     g_tcp.callback = f;
 }
+
+static void mark_gone(const struct tcp_pcb *pcb)
+{
+    for (struct callback_frame *f = g_tcp.callback; f != NULL; f = f->outer) {
+        if (f->pcb == pcb)
+            f->aborted = true;
+    }
+}
+
+bool port_lwip_tcp_busy(void) { return g_tcp.callback != NULL; }
 
 /* ERR_ABRT tells lwIP that the pcb no longer exists, so it must not touch it again. */
 static err_t callback_end(struct callback_frame *f)
@@ -185,17 +226,21 @@ static void on_err(void *arg, err_t err)
 {
     struct slot *s = arg;
     const int handle = handle_of(s);
+    struct callback_frame f;
 
     if (s->state != SLOT_OPEN)
         return;
+    mark_gone(s->pcb);
 #ifdef PORT_LWIP_MEMSTATS
     if (err == ERR_ABRT)
         ++g_tcp_aborts;
 #endif
     s->pcb = NULL;
     s->state = SLOT_DEAD;
+    callback_begin(&f, NULL);
     if (g_tcp.events.err != NULL)
         g_tcp.events.err(g_tcp.events.ctx, handle, err);
+    (void)callback_end(&f);
     release(s);
 }
 
@@ -342,9 +387,10 @@ static int op_close(void *ctx, int handle)
         detach(pcb);                              /* before the close: lwIP may free the pcb inside it */
     err = tcp_close(pcb);
     if (err != ERR_OK) {
-        if (!s->listener)
-            attach(pcb, s);                       /* out of memory: stays usable, the consumer retries */
-        return err;
+        if (s->listener)
+            return err;
+        attach_closing(pcb, s);                   /* out of memory: closed for the caller, tried again until lwIP takes it */
+        return 0;
     }
     release(s);
     return 0;
@@ -359,10 +405,7 @@ static void op_abort(void *ctx, int handle)
     if (s == NULL)
         return;
     pcb = s->pcb;
-    for (struct callback_frame *f = g_tcp.callback; f != NULL; f = f->outer) {
-        if (f->pcb == pcb)
-            f->aborted = true;
-    }
+    mark_gone(pcb);
     if (!s->listener)
         tcp_err(pcb, NULL);                       /* tcp_abort reports ERR_ABRT through it */
     release(s);
@@ -377,6 +420,12 @@ static size_t op_sndbuf(void *ctx, int handle)
     return s != NULL && !s->listener ? tcp_sndbuf(s->pcb) : 0;
 }
 
+static bool op_busy(void *ctx)
+{
+    (void)ctx;
+    return port_lwip_tcp_busy();
+}
+
 void port_lwip_tcp_fill(struct net_stack_ops *ops)
 {
     memset(&g_tcp, 0, sizeof g_tcp);
@@ -389,4 +438,5 @@ void port_lwip_tcp_fill(struct net_stack_ops *ops)
     ops->tcp_close = op_close;
     ops->tcp_abort = op_abort;
     ops->tcp_send_space = op_sndbuf;
+    ops->busy = op_busy;
 }

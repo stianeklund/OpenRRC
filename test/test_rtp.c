@@ -328,6 +328,39 @@ static void rx_ptt_mapping(void)
     CHECK_EQ_INT(4, fk.ptt_calls);
 }
 
+/* A copy or a late packet from before the release must not key the transmitter again (deviation from v2.95). */
+static void rx_ptt_ignores_old_packets(void)
+{
+    uint8_t b[32];
+    setup();
+    enable();
+#define PTT_PKT(seq, flags, ssrc) (void)rtp_receive(&rtp, PEER, 13001, b, make_pkt(b, 100, (seq), (flags), (ssrc), sizeof b))
+    PTT_PKT(65534, 2, 1);
+    PTT_PKT(65535, 2, 1);
+    CHECK_EQ_INT(RTP_RX_PTT_ON, fk.ptt_last);
+    PTT_PKT(1, 0, 1);                      /* released, number 0 is late */
+    CHECK_EQ_INT(RTP_RX_PTT_RELEASE, fk.ptt_last);
+    const int calls = fk.ptt_calls;
+    PTT_PKT(0, 2, 1);
+    PTT_PKT(65535, 2, 1);
+    PTT_PKT(1, 0, 1);
+    CHECK_EQ_INT(calls, fk.ptt_calls);
+    PTT_PKT(2, 2, 1);
+    CHECK_EQ_INT(RTP_RX_PTT_ON, fk.ptt_last);
+
+    PTT_PKT(1, 0, 7);                      /* another sender numbers on its own */
+    CHECK_EQ_INT(RTP_RX_PTT_RELEASE, fk.ptt_last);
+    PTT_PKT(5000, 2, 7);
+    PTT_PKT(10, 0, 7);                     /* far back: the sender started over */
+    CHECK_EQ_INT(RTP_RX_PTT_RELEASE, fk.ptt_last);
+
+    PTT_PKT(11, 2, 7);
+    enable();                              /* a new call starts without history */
+    PTT_PKT(11, 0, 7);
+    CHECK_EQ_INT(RTP_RX_PTT_RELEASE, fk.ptt_last);
+#undef PTT_PKT
+}
+
 static void ssrc_tracking(void)
 {
     uint8_t b[32];
@@ -2155,6 +2188,7 @@ int main(void)
     RUN(rx_side_effects);
     RUN(rx_log_every_64);
     RUN(rx_ptt_mapping);
+    RUN(rx_ptt_ignores_old_packets);
     RUN(ssrc_tracking);
     RUN(playout_prebuffers);
     RUN(playout_repeats_without_send);

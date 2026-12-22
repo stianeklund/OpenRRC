@@ -84,6 +84,7 @@ struct settings_load_report {
     bool backup_rewritten;      /* the backup copy was bad and a new copy was saved */
     unsigned identity_recovered;/* mask of enum settings_identity items taken from the backup */
     unsigned identity_lost;     /* items that were invalid in both copies */
+    bool restored_from_backup;  /* the primary record was damaged; the backup took its place */
     bool common_overlay_applied;
     bool flash_error;
 };
@@ -107,20 +108,13 @@ bool settings_store_save(struct settings_store *st, struct settings *s, bool sta
 bool settings_store_save_common(struct settings_store *st, const struct settings *s);
 bool settings_store_load_common(struct settings_store *st, struct settings *s, bool *applied);
 
-/* Reads the active profile, recovers identity items from the backup, migrates,
- * checks the CRC, refreshes a bad backup copy and overlays the common-network record. The image
- * is left as read when the CRC does not match (report->crc_ok false); nothing is rewritten then.
+/* Reads the active profile, recovers identity items from the backup (or, when more than those is damaged, takes the whole
+ * backup record), migrates, checks the CRC, refreshes a bad backup copy and overlays the common-network record. The image
+ * is left as read when neither copy has a good CRC (report->crc_ok false); nothing is rewritten then.
  * Quirk, kept: the CRC is judged after migration, so a record that migration
  * changes without saving (for instance fresh factory defaults, which lack the SIP user string
  * and the DDNS names) reports crc_ok false although stored_crc_ok is true. */
 bool settings_store_load(struct settings_store *st, struct settings *s, struct settings_load_report *report);
-
-/* Extension (not in v2.95): when the active profile fails its CRC, take the backup copy if
- * that one is valid; when both fail, fall back to factory defaults for `unit`/`program_mode`.
- * `recovered_from` reports 0 = primary, 1 = backup, 2 = defaults. */
-bool settings_store_load_or_recover(struct settings_store *st, struct settings *s, enum settings_unit unit,
-                                    uint8_t program_mode, struct settings_load_report *report,
-                                    unsigned *recovered_from);
 
 /* Factory defaults written to the active profile. */
 bool settings_store_factory_reset(struct settings_store *st, struct settings *s, enum settings_unit unit,

@@ -163,23 +163,23 @@ static void ft857_queue_rules(void)
     CHECK(!modes_d_ft857_pop(&m));
     CHECK(modes_d_ft857_peek(&m, &len) == NULL);
 
-    /* the count cap (15) is above the slot count (8): the oldest entries get overwritten */
-    for (uint8_t i = 0; i < 16; ++i) {
+    /* 8 slots: a full queue refuses the next frame and keeps the waiting ones (deviation from v2.95) */
+    for (uint8_t i = 0; i < 8; ++i) {
         d[0] = i;
         CHECK(modes_d_ft857_put(&m, d, 1));
     }
     d[0] = 99;
-    CHECK(!modes_d_ft857_put(&m, d, 1));      /* 17th: rejected */
-    CHECK_EQ_INT(16, m.queue.count);
+    CHECK(!modes_d_ft857_put(&m, d, 1));      /* 9th: rejected */
+    CHECK_EQ_INT(8, m.queue.count);
     h = modes_d_ft857_peek(&m, &len);
-    CHECK_EQ_INT(8, h[0]);                    /* slot 0 now holds entry 8 */
+    CHECK_EQ_INT(0, h[0]);
 
     /* radio-site unit ignores the control panel's single FF keep-alive */
     setup(&m, 15, false, 9600);
-    uint8_t ff = 0xff;
-    CHECK(!modes_d_ft857_put(&m, &ff, 1));
+    static const uint8_t ff[2] = { 0xff, 0xff };
+    CHECK(!modes_d_ft857_put(&m, ff, 1));
     CHECK_EQ_INT(0, m.queue.count);
-    CHECK(modes_d_ft857_put(&m, &ff, 2));
+    CHECK(modes_d_ft857_put(&m, ff, 2));
 }
 
 static void ft857_block_handshake_radio_site(void)

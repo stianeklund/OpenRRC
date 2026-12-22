@@ -10,6 +10,7 @@
 #include "web/web_server.h"
 #include "port/lpc2387/port_console.h"
 #include "port/lpc2387/port_lwip.h"
+#include "port/lpc2387/port_lwip_tcp.h"
 #include "port/lpc2387/port_staging.h"
 #include "port/lpc2387/port_store.h"
 #include "port/lpc2387/port_web.h"
@@ -76,15 +77,19 @@ static void telnet_print(void *ctx, const char *text)
     port_console_print_serial(text);
 }
 
-static void telnet_yield(void *ctx)
+/* false while lwIP runs a TCP callback: the network cannot move, so waiting for room is no use. */
+static bool telnet_yield(void *ctx)
 {
     (void)ctx;
+    if (port_lwip_tcp_busy())
+        return false;
     if (g_app->hw->net.poll != NULL)
         g_app->hw->net.poll(g_app->hw->net.ctx);
     if (g_app->hw->system.watchdog_feed != NULL)
         g_app->hw->system.watchdog_feed(g_app->hw->system.ctx);
     if (g_app->hw->system.idle != NULL)
         g_app->hw->system.idle(g_app->hw->system.ctx);
+    return true;
 }
 
 /* ---- dyndns: the platform resolver, the settings and the console ---- */
@@ -173,6 +178,7 @@ static void web_log(void *ctx, uint8_t tag, const char *line)
 }
 
 static void web_suspend_call(void *app) { app_suspend_call(app); }
+static void web_resume_call(void *app) { app_resume_call(app); }
 
 static struct http_conn *web_accept(void *ctx, int pcb)
 {
@@ -193,6 +199,7 @@ static bool web_build(void)
     hal.debug_level = dyndns_debug_level;
     port_staging_fill_http(&hal);
     hal.suspend_call = web_suspend_call;
+    hal.resume_call = web_resume_call;
     hal.suspend_ctx = g_app;
     g_web_ctx.app = g_app;
     g_web_ctx.dns_status_text = port_lwip_dns_status_text;

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "app/app_main.h"
+#include "../src/sip/sip_digest.h"
 #include "test.h"
 
 enum { LOG_MAX = 512, TAG_MAX = 40 };
@@ -59,8 +60,6 @@ struct fake {
     bool poll_ticks;            /* n_poll also runs one 1 ms tick (time passes while a wait runs the main loop) */
     unsigned polls;
     const char *nested_sip;     /* n_poll delivers this SIP datagram once, from 10.0.0.66 */
-    uint8_t *clobber;           /* n_poll overwrites this buffer once (a datagram arriving during a DNS wait) */
-    size_t clobber_len;
     bool dns_done;
     uint8_t key_events[64][9];  /* timed key event datagrams sent on the radio control socket (type byte + 8 bytes) */
     unsigned key_event_count;
@@ -197,7 +196,6 @@ static uint32_t ad_stat(void *c) { (void)c; return ADC_STAT_DONE5; }
 
 /* ---- ext io, led ---- */
 static uint8_t x_p2(void *c) { return ((struct fake *)c)->fio2pin1; }
-static bool x_pol(void *c, unsigned n) { (void)c; (void)n; return false; }
 static void x_setpol(void *c, unsigned n, bool r) { (void)c; (void)n; (void)r; }
 static void x_clear(void *c, unsigned n) { (void)c; (void)n; }
 static bool x_install(void *c, unsigned n) { (void)c; (void)n; return true; }
@@ -224,11 +222,6 @@ static void n_poll(void *c)
 
         f->nested_sip = NULL;
         app_udp_rx(f->app, PLATFORM_SOCKET_SIP, other, 13000, (const uint8_t *)m, strlen(m));
-    }
-    if (f->clobber != NULL) {
-        memset(f->clobber, 'X', f->clobber_len);
-        f->clobber = NULL;
-        f->dns_done = true;
     }
 }
 static bool n_dns_idle(void *c) { return ((struct fake *)c)->dns_done; }
@@ -367,7 +360,7 @@ static void build_hal(struct platform_hal *h, struct fake *f)
         h->uart[i] = (struct uart_hal){f, u_lsr, u_rbr, u_thr, u_ier, u_ier, NULL, NULL, NULL, NULL, NULL};
     h->flash = (struct spi_flash_hal){f, fl_bus, fl_sel, fl_xchg, NULL, NULL};
     h->adc = (struct adc_hal){f, ad_or, ad_or, ad_or, ad_or, ad_dr, ad_stat};
-    h->ext_io = (struct ext_io_hal){f, x_p2, x_p2, x_pol, x_setpol, x_clear, x_setpol, x_install, x_irq, NULL, NULL};
+    h->ext_io = (struct ext_io_hal){f, x_p2, x_p2, x_setpol, x_clear, x_setpol, x_install, x_irq, NULL, NULL};
     h->ext_io.configure_edge = (void (*)(void *, unsigned, bool))x_setpol;
     h->led = (struct status_led_hal){f, led_drive};
     h->eth = (struct eth_hal){f, e_rd, e_wr, e_m32, e_w32, e_mr, e_mw, e_clk, e_rst_led, e_loops};
@@ -1420,8 +1413,12 @@ static void upload_entry_inhibits_calls(void)
 
     start(&f, false);
     (void)app_boot(&app_instance);
-    app_suspend_call(&app_instance);                             /* no call: nothing happens */
+    app_suspend_call(&app_instance);                             /* no call: a new one is still kept out */
+    CHECK(app_instance.radio.env.call_inhibit);
+    CHECK(app_instance.radio.env.inhibit_connect);
+    app_resume_call(&app_instance);
     CHECK(!app_instance.radio.env.call_inhibit);
+    CHECK(!app_instance.radio.env.inhibit_connect);
     app_instance.sip.state = SIP_STATE_IN_CALL;
     app_suspend_call(&app_instance);
     CHECK(app_instance.radio.env.call_inhibit);
@@ -1640,6 +1637,7 @@ static void sip_peer_decides_the_negotiated_audio(void)
 
     start(&f, false);
     (void)app_boot(&app_instance);
+    app_instance.settings.raw[settings_off_sip_marker] = '\0';   /* no digest password: calls are accepted */
     settings_set_number(&app_instance.settings, SETTING_AUDIO_Q, configured_quality);
     send_invite("RRC1258-aabbccddeeff Mode=4", "a=ptime:10\r\n");
     CHECK_EQ_INT(configured_quality, app_instance.radio.env.negotiated_quality);
@@ -1648,6 +1646,7 @@ static void sip_peer_decides_the_negotiated_audio(void)
 
     start(&f, false);
     (void)app_boot(&app_instance);
+    app_instance.settings.raw[settings_off_sip_marker] = '\0';   /* no digest password: calls are accepted */
     send_invite("Microbit 1274", "");
     CHECK_EQ_INT(0, app_instance.radio.env.negotiated_quality);
     CHECK_EQ_INT(0x28, app_instance.coding.packet_ms);
@@ -1655,6 +1654,7 @@ static void sip_peer_decides_the_negotiated_audio(void)
 
     start(&f, false);
     (void)app_boot(&app_instance);
+    app_instance.settings.raw[settings_off_sip_marker] = '\0';   /* no digest password: calls are accepted */
     send_invite("SomePhone", "a=ptime:30\r\n");
     CHECK_EQ_INT(0, app_instance.radio.env.negotiated_quality);
     CHECK_EQ_INT(30, app_instance.coding.packet_ms);
@@ -1690,6 +1690,34 @@ static void sip_and_sdp_advertise_the_stun_ports(void)
     CHECK(strstr(f.last_sip, ":40000>") != NULL);          /* the 200 OK Contact carries the mapped SIP port */
 }
 
+/* An INVITE from `src`; with `nonce` it carries the credentials of the password "x5atdsecret". */
+static void send_auth_invite(const uint8_t src[4], const char *nonce)
+{
+    char auth[256] = "";
+    char inv[900];
+
+    if (nonce != NULL) {
+        char response[MD5_HEX_LEN + 1];
+
+        sip_digest_response(response, "INVITE", "realm", nonce, "sip:10.0.0.2", "user", "x5atdsecret");
+        (void)snprintf(auth, sizeof auth, "Authorization: Digest username=\"user\",realm=\"realm\",nonce=\"%s\",uri=\"sip:10.0.0.2\","
+                       "response=\"%s\"\r\n", nonce, response);
+    }
+    (void)snprintf(inv, sizeof inv,
+        "INVITE sip:10.0.0.2 SIP/2.0\r\n"
+        "Via: SIP/2.0/UDP 10.20.30.40:13000;branch=z9hG4bK-1\r\n"
+        "From: \"1258\"<sip:10.20.30.40>;tag=1\r\n"
+        "To: <sip:203.0.113.5>\r\n"
+        "Call-ID: 1@10.20.30.40\r\n"
+        "CSeq: 1 INVITE\r\n"
+        "%s"
+        "User-Agent: RRC1258-aabbccddeeff Mode=4\r\n"
+        "Content-Type: application/sdp\r\n"
+        "Content-Length: 43\r\n\r\n"
+        "m=audio 40010 RTP/AVP 8\r\nm=data 40020 UDP\r\n", auth);
+    app_udp_rx(&app_instance, PLATFORM_SOCKET_SIP, src, 13000, (const uint8_t *)inv, strlen(inv));
+}
+
 static void sip_auth_peer_and_extern_host(void)
 {
     struct fake f;
@@ -1700,19 +1728,34 @@ static void sip_auth_peer_and_extern_host(void)
     CHECK_EQ_STR("x5atdsecret", app_instance.sip.cfg.digest_password);
     CHECK_EQ_STR("", app_instance.sip.cfg.id.user);
 
-    const uint8_t peer[4] = {10, 20, 30, 40};
-    const char inv[] =
-        "INVITE sip:10.0.0.2 SIP/2.0\r\n"
-        "Via: SIP/2.0/UDP 10.20.30.40:13000;branch=z9hG4bK-1\r\n"
-        "From: \"1258\"<sip:10.20.30.40>;tag=1\r\n"
-        "To: <sip:203.0.113.5>\r\n"
-        "Call-ID: 1@10.20.30.40\r\n"
-        "CSeq: 1 INVITE\r\n"
-        "User-Agent: RRC1258-aabbccddeeff Mode=4\r\n"
-        "Content-Type: application/sdp\r\n"
-        "Content-Length: 43\r\n\r\n"
-        "m=audio 40010 RTP/AVP 8\r\nm=data 40020 UDP\r\n";
-    app_udp_rx(&app_instance, PLATFORM_SOCKET_SIP, peer, 13000, (const uint8_t *)inv, sizeof inv - 1);
+    static const uint8_t peer[4] = {10, 20, 30, 40};
+    static const uint8_t other[4] = {10, 20, 30, 41};
+    char nonce[MD5_HEX_LEN + 1] = "";
+
+    /* Without credentials: a challenge, and nothing learned from the message. */
+    send_auth_invite(peer, NULL);
+    CHECK(strncmp(f.last_sip, "SIP/2.0 401", 11) == 0);
+    CHECK(!app_instance.radio.rc.peer_known);
+    CHECK_EQ_INT(0, app_instance.radio.rc.tx_port);
+    CHECK_EQ_STR("", (const char *)&app_instance.settings.raw[0x0f3]);
+    const char *n = strstr(f.last_sip, "nonce=\"");
+    CHECK(n != NULL);
+    if (n == NULL)
+        return;
+    memcpy(nonce, n + 7, MD5_HEX_LEN);
+
+    /* A nonce is good for the address it was sent to only, and for a short time. */
+    send_auth_invite(other, nonce);
+    CHECK(strncmp(f.last_sip, "SIP/2.0 401", 11) == 0);
+    const uint32_t now = app_instance.uptime_ms;
+    app_instance.uptime_ms = now + 3u * 65536u;
+    send_auth_invite(peer, nonce);
+    CHECK(strncmp(f.last_sip, "SIP/2.0 401", 11) == 0);
+    CHECK_EQ_INT(SIP_STATE_IDLE, app_instance.sip.state);
+    app_instance.uptime_ms = now + 65536u;                        /* the next window: still accepted */
+
+    send_auth_invite(peer, nonce);
+    CHECK(strncmp(f.last_sip, "SIP/2.0 180", 11) == 0);
     CHECK_EQ_INT(0, memcmp(app_instance.radio.rc.peer_ip, peer, 4));
     CHECK_EQ_INT(40020, app_instance.radio.rc.tx_port);
     CHECK_EQ_STR("203.0.113.5", (const char *)&app_instance.settings.raw[0x0f3]);
@@ -1812,6 +1855,37 @@ static void rtp_reads_the_radio_state_it_needs(void)
     CHECK(!app_instance.rtp_env.log_ptt);
 }
 
+/* The keyer still has the PTT and a queue when the call ends: OUT1 (Keyer-PTT) and the radio PTT are released, and the next
+ * call can transmit. */
+static void call_end_releases_the_keyer_ptt(void)
+{
+    struct fake f;
+    const uint8_t key_down[8] = {0xa0, 0x0f, 0, 0, 1, 10, 60, 0};      /* tick 4000 */
+    const uint8_t later[8] = {0xe8, 0x13, 0, 0, 0, 10, 60, 1};         /* tick 5096 */
+
+    start(&f, false);
+    f.program_mode = 9;
+    (void)app_boot(&app_instance);
+    settings_set_number(&app_instance.settings, SETTING_OUT1_MODE_RADIO, CWK_OUT_KEYER_PTT);
+    settings_set_number(&app_instance.settings, SETTING_K_PTT_AS_PTT, 1);
+    app_instance.radio.rc.cfg.out_mode[1] = CWK_OUT_KEYER_PTT;     /* read at boot */
+    app_instance.sip.state = SIP_STATE_IN_CALL;
+    run_ms(5);
+    CHECK(cw_keyer_event_rx(&app_instance.keyer, key_down, sizeof key_down, false));
+    CHECK(cw_keyer_event_rx(&app_instance.keyer, later, sizeof later, false));
+    run_ms(20);
+    CHECK(app_instance.keyer.ptt_on);
+    CHECK(app_instance.radio.rc.ptt_by_keyer);
+    CHECK(f.pin_level[RC_PIN_OUT1]);
+
+    sip_session_command(&app_instance.sip, SIP_CMD_HANGUP, NULL);
+    CHECK(!f.pin_level[RC_PIN_OUT1]);
+    CHECK(!app_instance.radio.rc.ptt_by_keyer);
+    CHECK_EQ_INT(0, app_instance.radio.rc.mute_flag);
+    run_ms(2000);
+    CHECK(!f.pin_level[RC_PIN_OUT1]);
+}
+
 /* The RTP receive callback on a radio unit in a mode other than 0 and 11: frame flag bit 2 is remote PTT level 2,
  * bit 1 level 1. */
 static void remote_alternative_ptt_is_level_2(void)
@@ -1830,6 +1904,7 @@ static void remote_alternative_ptt_is_level_2(void)
     app_udp_rx(&app_instance, PLATFORM_SOCKET_RTP, peer, 13001, frame, sizeof frame);
     CHECK_EQ_INT(2, app_instance.radio.rc.mute_flag);
     frame[13] = 0x02;
+    frame[3] = 1;      /* the next packet */
     app_udp_rx(&app_instance, PLATFORM_SOCKET_RTP, peer, 13001, frame, sizeof frame);
     CHECK_EQ_INT(1, app_instance.radio.rc.mute_flag);
 }
@@ -1856,9 +1931,8 @@ static void usb_com1_character_timer_runs(void)
     CHECK(com1->idle_flag);
 }
 
-/* The SIP receive callback copies the datagram before anything can poll the network. The port hands the datagram in a buffer the next UDP datagram reuses, and refreshing the local IP can wait for
- * DNS with the network polled; the INVITE must still be answered. */
-static void sip_datagram_survives_a_dns_wait(void)
+/* A received datagram never waits for DNS: not for "Extern IP/Host" and not for the host names it carries. */
+static void sip_datagram_never_waits_for_dns(void)
 {
     struct fake f;
     static char msg[640];
@@ -1874,15 +1948,14 @@ static void sip_datagram_survives_a_dns_wait(void)
     f.link_up = true;
     memcpy(&app_instance.settings.raw[0x0f3], "ext.example", sizeof "ext.example");   /* "Extern IP/Host" */
     n = snprintf(msg, sizeof msg,
-                 "INVITE sip:1258@10.0.0.7 SIP/2.0\r\nVia: SIP/2.0/UDP 10.0.0.9:13000;branch=z9hG4bK-00000001\r\n"
-                 "From: \"1258\"<sip:u@10.0.0.9>;tag=00000001\r\nTo: <sip:1258@10.0.0.7>\r\nCall-ID: 1@10.0.0.9\r\n"
+                 "INVITE sip:1258@10.0.0.7 SIP/2.0\r\nVia: SIP/2.0/UDP via.example:13000;branch=z9hG4bK-00000001\r\n"
+                 "From: \"1258\"<sip:u@from.example>;tag=00000001\r\nTo: <sip:1258@to.example>\r\nCall-ID: 1@10.0.0.9\r\n"
                  "CSeq: 1 INVITE\r\nUser-Agent: RRC1258-aabbccddeeff Mode=4\r\nContent-Type: application/sdp\r\n"
                  "Content-Length: %u\r\n\r\n%s", (unsigned)strlen(body), body);
-    f.clobber = (uint8_t *)msg;
-    f.clobber_len = (size_t)n;
     f.sip_sent = 0;
+    f.polls = 0;
     app_udp_rx(&app_instance, PLATFORM_SOCKET_SIP, src, 13000, (const uint8_t *)msg, (size_t)n);
-    CHECK(f.dns_done);
+    CHECK_EQ_INT(0, f.polls);
     CHECK(f.sip_sent > 0);
     CHECK(strncmp(f.last_sip, "SIP/2.0 ", 8) == 0);
 }
@@ -2068,8 +2141,9 @@ int main(void)
     RUN(sip_command_timeout_is_logged);
     RUN(rtp_reads_the_radio_state_it_needs);
     RUN(remote_alternative_ptt_is_level_2);
+    RUN(call_end_releases_the_keyer_ptt);
     RUN(usb_com1_character_timer_runs);
-    RUN(sip_datagram_survives_a_dns_wait);
+    RUN(sip_datagram_never_waits_for_dns);
     RUN(same_caller_reinvite_runs_the_settle_wait);
     RUN(peer_announcement_sets_the_com2_function);
     RUN(ptt_hold_and_out_on_off_are_read_live);

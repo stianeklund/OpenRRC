@@ -181,8 +181,8 @@ uint8_t telnet_putchar(struct telnet_session *t, uint8_t byte)
 
     if (t->tx_len >= TELNET_TX_RING) {
         for (int spins = 0; spins < TELNET_PUTCHAR_SPIN_LIMIT && t->tx_len >= TELNET_TX_RING; ++spins) {
-            if (t->hal.yield) t->hal.yield(t->hal.ctx);
-            else break;
+            if (t->hal.yield == NULL || !t->hal.yield(t->hal.ctx))
+                break;
         }
         if (t->tx_len >= TELNET_TX_RING) {
             say(t, 0, "telnet: output buffer full, flushing\n");

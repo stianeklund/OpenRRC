@@ -334,6 +334,43 @@ static void test_suspend_countdown_clears_ptt_and_cw(void)
     CHECK(!port_usb_tick_100ms());
 }
 
+static void test_bus_reset_releases_ptt_and_cw(void)
+{
+    start_connected();
+    bus_reset();
+    port_usb_tick_1ms();
+    struct usb_ptt *ptt = port_usb_ptt();
+    usb_ptt_manual_set(ptt, true);
+    usb_cw_manual_set(ptt, true);
+    port_usb_tick_1ms();
+    CHECK_EQ_INT(1, ptt->ptt);
+    CHECK_EQ_INT(1, ptt->cw);
+    bus_reset();                       /* the PC restarted */
+    port_usb_tick_1ms();
+    CHECK_EQ_INT(0, ptt->ptt);
+    CHECK_EQ_INT(0, ptt->cw);
+}
+
+static void test_resume_cancels_the_suspend_countdown(void)
+{
+    start_connected();
+    bus_reset();
+    port_usb_tick_1ms();
+    struct usb_ptt *ptt = port_usb_ptt();
+    usb_ptt_manual_set(ptt, true);
+    chip.dev_status = 0x0c;            /* SUS_CH | SUS */
+    chip.dev_int_st |= DEVINT_DEV_STAT;
+    run_isr();
+    CHECK(!port_usb_tick_100ms());
+    chip.dev_status = 0x08;            /* SUS_CH: resumed */
+    chip.dev_int_st |= DEVINT_DEV_STAT;
+    run_isr();
+    for (unsigned i = 0; i < 2 * USB_DISCONNECT_TICKS; ++i) {
+        CHECK(!port_usb_tick_100ms());
+    }
+    CHECK_EQ_INT(1, ptt->ptt);
+}
+
 static void test_bulk_out_is_read_and_rearmed(void)
 {
     start_connected();
@@ -473,6 +510,8 @@ int main(void)
     RUN(test_set_configuration);
     RUN(test_stall_unknown_request);
     RUN(test_suspend_countdown_clears_ptt_and_cw);
+    RUN(test_bus_reset_releases_ptt_and_cw);
+    RUN(test_resume_cancels_the_suspend_countdown);
     RUN(test_bulk_out_is_read_and_rearmed);
     RUN(test_com3_out_waits_for_room);
     RUN(test_com3_second_buffer_follows_the_held_packet);

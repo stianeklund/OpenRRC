@@ -331,6 +331,14 @@ static void test_send_guards(void)
     CHECK(logged(&f, "radio control send failed: no UDP socket"));
     rc.opened = true;
     f.send_fail = true;
+    for (int i = 0; i < 9; ++i)
+        CHECK(!radioctrl_send(&rc, d, 1, RC_HDR_CAT, 0));
+    f.send_fail = false;                                   /* one that works starts the count over */
+    CHECK(radioctrl_send(&rc, d, 1, RC_HDR_CAT, 0));
+    f.send_fail = true;
+    for (int i = 0; i < 9; ++i)
+        CHECK(!radioctrl_send(&rc, d, 1, RC_HDR_CAT, 0));
+    CHECK_EQ_INT(0, f.reset_delay);
     CHECK(!radioctrl_send(&rc, d, 1, RC_HDR_CAT, 0));
     CHECK_EQ_INT(5000, f.reset_delay);
     CHECK_EQ_INT(7, f.reset_reason);
@@ -384,6 +392,17 @@ static void test_antenna_switch_rx(void)
     radioctrl_switch_receive(&rc, (const uint8_t *)"zzz", 3, src, 5000);
     CHECK_EQ_INT(0, f.com_len[1]);
     CHECK_EQ_INT(60, rc.switch_ttl);
+    /* another sender cannot take over a live switch; once that one went silent it can */
+    const uint8_t other[4] = {10, 0, 0, 10};
+    rc.switch_ttl = 1;
+    radioctrl_switch_receive(&rc, pkt, 4, other, 6000);
+    CHECK_EQ_INT(0, f.com_len[1]);
+    CHECK(memcmp(rc.switch_ip, src, 4) == 0 && rc.switch_port == 5000);
+    CHECK_EQ_INT(1, rc.switch_ttl);
+    radioctrl_tick_1s(&rc);
+    radioctrl_switch_receive(&rc, pkt, 4, other, 6000);
+    CHECK_EQ_INT(3, f.com_len[1]);
+    CHECK(memcmp(rc.switch_ip, other, 4) == 0);
 }
 
 static enum radioctrl_dispatch_result dispatch(struct radioctrl *rc, const uint8_t *m, uint16_t n)
@@ -706,7 +725,7 @@ static void test_open(void)
     CHECK_EQ_INT(0, rc.resolve_ttl);
     CHECK(logged(&f, "SIP contact 'radio.example.net' is 5.0.0.6"));
 
-    /* never resolves: failure after 15 s, then it stays failed */
+    /* never resolves: failure after 15 s, then a new attempt every 30 s while the network is up */
     setup(&rc, &f, true, 1);
     rc.opened = false;
     strcpy(rc.cfg.sip_contact, "nowhere.invalid");
@@ -717,6 +736,25 @@ static void test_open(void)
     }
     CHECK_EQ_INT(0xff, rc.resolve_ttl);
     CHECK(logged(&f, "cannot resolve SIP contact 'nowhere.invalid'"));
+    f.resolve_name[0] = '\0';
+    f.net_up = false;
+    for (int i = 0; i < 300; ++i) {
+        rc.keepalive_ticks = 99;
+        radioctrl_tick_1s(&rc);
+    }
+    CHECK_EQ_INT(0xff, rc.resolve_ttl);
+    CHECK_EQ_INT(0, f.resolve_name[0]);
+    f.net_up = true;
+    rc.keepalive_ticks = 99;
+    radioctrl_tick_1s(&rc);
+    CHECK_EQ_INT(15, rc.resolve_ttl);
+    CHECK_EQ_INT(0, strcmp(f.resolve_name, "nowhere.invalid"));
+    f.resolved = true;
+    f.resolved_ip[0] = 5;
+    rc.keepalive_ticks = 99;
+    radioctrl_tick_1s(&rc);
+    CHECK(rc.peer_known && rc.peer_ip[0] == 5);
+    CHECK_EQ_INT(0, rc.resolve_ttl);
 
     setup(&rc, &f, true, 1);
     rc.opened = false;

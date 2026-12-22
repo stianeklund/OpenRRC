@@ -13,6 +13,7 @@ struct mock {
     bool rising[4];
     bool int_pending[4];
     int clears[4];
+    uint8_t flip_on_clear;   /* the pin changes while the interrupt is being cleared */
     bool installed[4];
     bool install_ok;
     bool edge_rising_first[4];
@@ -24,9 +25,14 @@ struct mock {
 
 static uint8_t m_b1(void *c) { return ((struct mock *)c)->byte1; }
 static uint8_t m_b0(void *c) { return ((struct mock *)c)->byte0; }
-static bool m_pol(void *c, unsigned n) { return ((struct mock *)c)->rising[n]; }
 static void m_setpol(void *c, unsigned n, bool r) { ((struct mock *)c)->rising[n] = r; }
-static void m_clear(void *c, unsigned n) { ((struct mock *)c)->clears[n]++; }
+static void m_clear(void *c, unsigned n)
+{
+    struct mock *m = c;
+    m->clears[n]++;
+    m->byte1 ^= m->flip_on_clear;
+    m->flip_on_clear = 0;
+}
 static void m_edge(void *c, unsigned n, bool first)
 {
     struct mock *m = c;
@@ -56,8 +62,45 @@ static void setup(struct mock *m, struct ext_io *e)
 {
     memset(m, 0, sizeof *m);
     m->install_ok = true;
-    struct ext_io_hal hal = { m, m_b1, m_b0, m_pol, m_setpol, m_clear, m_edge, m_install, m_en, m_send, m_log };
+    struct ext_io_hal hal = { m, m_b1, m_b0, m_setpol, m_clear, m_edge, m_install, m_en, m_send, m_log };
     ext_io_init(e, &hal);
+}
+
+static void pins_isr(struct mock *m, struct ext_io *e, enum ext_io_line line, bool high)
+{
+    static const uint8_t mask[EXT_IO_LINE_COUNT] = { EXT_IO_FIO2PIN1_IN0, EXT_IO_FIO2PIN1_IN1, EXT_IO_FIO2PIN1_IN2 };
+    m->byte1 = (uint8_t)(high ? m->byte1 | mask[line] : m->byte1 & ~mask[line]);
+    ext_io_isr(e, line);
+}
+
+static void test_isr_level_follows_the_pin(void)
+{
+    struct mock m;
+    struct ext_io e;
+    setup(&m, &e);
+
+    /* Closed and open again before the interrupt runs: the level is what the pin says, not the armed edge. */
+    m.rising[0] = true;
+    pins_isr(&m, &e, EXT_IO_IN0, false);
+    CHECK_EQ_INT(0, e.level[EXT_IO_IN0]);
+    CHECK(m.rising[0]);
+
+    /* An edge while the interrupt is cleared is seen by the second read. */
+    m.flip_on_clear = EXT_IO_FIO2PIN1_IN0;
+    pins_isr(&m, &e, EXT_IO_IN0, true);
+    CHECK_EQ_INT(0, e.level[EXT_IO_IN0]);
+    CHECK(m.rising[0]);
+    CHECK_EQ_INT(3, m.clears[0]);
+
+    /* A contact closed at power-up is reported once by the manual read; opening it later must reach the peer. */
+    ext_io_reset_queues(&e);
+    m.byte1 = EXT_IO_FIO2PIN1_IN0;
+    ext_io_queue_manually(&e);
+    CHECK(ext_io_send_inputs(&e, false, 1, 0));
+    CHECK(m.sent[0][2] != 0);
+    pins_isr(&m, &e, EXT_IO_IN0, false);
+    CHECK(ext_io_send_inputs(&e, false, 1, 0));
+    CHECK_EQ_INT(0, m.sent[1][2]);
 }
 
 static void test_enable(void)
@@ -92,37 +135,33 @@ static void test_isr_and_report(void)
     e.debug_level = 3;
 
     /* IN0 rises: polarity was "rising", becomes "falling" */
-    m.rising[0] = true;
-    ext_io_isr(&e, EXT_IO_IN0);
+    pins_isr(&m, &e, EXT_IO_IN0, true);
     CHECK_EQ_STR("extio: EINT0 high\n", m.log);   /* OpenRRC wording, not v2.95 */
     CHECK(!m.rising[0]);
     CHECK_EQ_INT(1, e.level[EXT_IO_IN0]);
     CHECK_EQ_INT(1, m.clears[0]);
 
     m.log[0] = 0;
-    ext_io_isr(&e, EXT_IO_IN0);                          /* falls */
+    pins_isr(&m, &e, EXT_IO_IN0, false);                 /* falls */
     CHECK_EQ_STR("extio: EINT0 low\n", m.log);
     CHECK(m.rising[0]);
     CHECK_EQ_INT(0, e.level[EXT_IO_IN0]);
 
     m.log[0] = 0;
-    m.rising[1] = true;
-    ext_io_isr(&e, EXT_IO_IN1);
+    pins_isr(&m, &e, EXT_IO_IN1, true);
     CHECK_EQ_STR("extio: EINT1 high\n", m.log);
     m.log[0] = 0;
-    m.rising[3] = false;
-    ext_io_isr(&e, EXT_IO_IN2);
+    pins_isr(&m, &e, EXT_IO_IN2, false);
     CHECK_EQ_STR("extio: EINT3 low\n", m.log);
     CHECK_EQ_INT(1, m.clears[3]);
     m.log[0] = 0;
-    m.rising[3] = true;
-    ext_io_isr(&e, EXT_IO_IN2);
+    pins_isr(&m, &e, EXT_IO_IN2, true);
     CHECK_EQ_STR("extio: EINT3 high\n", m.log);
 
     /* below debug level 3 the ISR is silent */
     e.debug_level = 2;
     m.log[0] = 0;
-    ext_io_isr(&e, EXT_IO_IN1);
+    pins_isr(&m, &e, EXT_IO_IN1, false);
     CHECK_EQ_STR("", m.log);
 
     /* report: all queues drained one value per call, message order IN1 IN2 IN0 */
@@ -152,7 +191,7 @@ static void test_gating_program_mode_zero(void)
     struct mock m;
     struct ext_io e;
     setup(&m, &e);
-    m.rising[0] = m.rising[1] = m.rising[3] = true;
+    m.byte1 = EXT_IO_FIO2PIN1_IN0 | EXT_IO_FIO2PIN1_IN1 | EXT_IO_FIO2PIN1_IN2;
     ext_io_isr(&e, EXT_IO_IN0);
     ext_io_isr(&e, EXT_IO_IN1);
     ext_io_isr(&e, EXT_IO_IN2);
@@ -170,7 +209,7 @@ static void test_gating_keyer_and_in0_mode(void)
     struct mock m;
     struct ext_io e;
     setup(&m, &e);
-    m.rising[0] = m.rising[1] = m.rising[3] = true;
+    m.byte1 = EXT_IO_FIO2PIN1_IN0 | EXT_IO_FIO2PIN1_IN1 | EXT_IO_FIO2PIN1_IN2;
     ext_io_isr(&e, EXT_IO_IN0);
     ext_io_isr(&e, EXT_IO_IN1);
     ext_io_isr(&e, EXT_IO_IN2);
@@ -183,12 +222,12 @@ static void test_gating_keyer_and_in0_mode(void)
     CHECK_EQ_INT(0, e.ring[EXT_IO_IN2].write);
 
     /* keyer on, IN0 free: only IN0 is reported (IN1/IN2 keep their initial 0xff) */
-    ext_io_isr(&e, EXT_IO_IN0);
-    ext_io_isr(&e, EXT_IO_IN1);
+    pins_isr(&m, &e, EXT_IO_IN0, false);
+    pins_isr(&m, &e, EXT_IO_IN1, false);
     CHECK(ext_io_send_inputs(&e, true, 2, 0));
     CHECK_EQ_INT(0xff, m.sent[0][0]);
     CHECK_EQ_INT(0xff, m.sent[0][1]);
-    CHECK_EQ_INT(0, m.sent[0][2]);   /* IN0 polarity flipped to falling by the first ISR round */
+    CHECK_EQ_INT(0, m.sent[0][2]);
 }
 
 static void test_ring_capacity_and_manual(void)
@@ -200,8 +239,7 @@ static void test_ring_capacity_and_manual(void)
 
     /* 24 entries fit; the 25th is dropped (index wraps at 25) */
     for (int i = 0; i < 30; ++i) {
-        m.rising[0] = (i & 1) == 0;
-        ext_io_isr(&e, EXT_IO_IN0);
+        pins_isr(&m, &e, EXT_IO_IN0, (i & 1) == 0);
     }
     int popped = 0;
     while (ext_io_send_inputs(&e, false, 1, 0)) {
@@ -277,6 +315,7 @@ int main(void)
 {
     RUN(test_enable);
     RUN(test_isr_and_report);
+    RUN(test_isr_level_follows_the_pin);
     RUN(test_gating_program_mode_zero);
     RUN(test_gating_keyer_and_in0_mode);
     RUN(test_ring_capacity_and_manual);

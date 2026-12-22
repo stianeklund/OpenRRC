@@ -338,6 +338,33 @@ static void wake_consumes_latches(void)
     CHECK(!radio_modes_wake(&rm)); /* modes 5..9 other than 6/7: result 0 (default branch) */
 }
 
+static const uint8_t PEER_IP[4] = {10, 0, 0, 2};
+
+/* Radio commands of anybody but the other end of the call do nothing, in every mode: no CAT, no send port. */
+static void udp_rx_hears_the_peer_only(void)
+{
+    static struct radio_modes rm;
+    struct fake f;
+    static const uint8_t stranger[4] = {10, 0, 0, 3};
+    const uint8_t cat[] = {0x00, 'T', 'X', ';'};
+
+    for (uint8_t mode = 0; mode < RADIOCTRL_MODE_COUNT; ++mode) {
+        setup(&rm, &f, mode, false);
+        radio_modes_select(&rm);
+        radioctrl_set_peer(&rm.rc, PEER_IP);
+        rm.rc.tx_port = 13002;
+        f.radio_tx_bytes = 0;
+        f.com2_bytes = 0;
+        radio_modes_udp_rx(&rm, cat, sizeof cat, stranger, 666);
+        f.call = 0;   /* no call: not even the last peer */
+        radio_modes_udp_rx(&rm, cat, sizeof cat, PEER_IP, 667);
+        CHECK_EQ_INT(0, f.radio_tx_bytes);
+        CHECK_EQ_INT(0, f.com2_bytes);
+        CHECK_EQ_INT(13002, rm.rc.tx_port);
+        CHECK_EQ_INT(0, radioctrl_cmd_activity(&rm.rc));
+    }
+}
+
 static void udp_rx_routes_by_group(void)
 {
     static struct radio_modes rm;
@@ -347,7 +374,8 @@ static void udp_rx_routes_by_group(void)
     for (uint8_t mode = 0; mode < RADIOCTRL_MODE_COUNT; ++mode) {
         setup(&rm, &f, mode, false);
         radio_modes_select(&rm);
-        radio_modes_udp_rx(&rm, keepalive, sizeof keepalive, 13002);
+        radioctrl_set_peer(&rm.rc, PEER_IP);
+        radio_modes_udp_rx(&rm, keepalive, sizeof keepalive, PEER_IP, 13002);
         CHECK_EQ_INT(0, f.sends);
     }
 }
@@ -424,7 +452,8 @@ static void peer_fallback_periodic_and_udp(void)
     CHECK(rm.peer.peer_flag);
 
     f.radio_tx_bytes = 0;
-    radio_modes_udp_rx(&rm, datagram, sizeof datagram, 13002);
+    radioctrl_set_peer(&rm.rc, PEER_IP);
+    radio_modes_udp_rx(&rm, datagram, sizeof datagram, PEER_IP, 13002);
     CHECK_EQ_INT(3, f.radio_tx_bytes); /* mode 4 adds the terminator: MD; */
     CHECK_EQ_INT(13002, rm.rc.tx_port);
 
@@ -756,6 +785,47 @@ static void ptt_level_reaches_the_shared_byte(void)
     }
 }
 
+/* The end of a call releases the radio the way each mode needs it, once, and only if it was transmitting. */
+static void call_end_releases_the_radio(void)
+{
+    static struct radio_modes rm;
+    struct fake f;
+
+    for (uint8_t mode = 0; mode < RADIOCTRL_MODE_COUNT; ++mode) {
+        setup(&rm, &f, mode, false);
+        radio_modes_select(&rm);
+        const int logs = f.logs;
+        radio_modes_call_ended(&rm);
+        CHECK_EQ_INT(logs, f.logs);                 /* receiving: nothing is sent */
+        radio_modes_ptt(&rm, 1, mode != 2 && mode != 12);   /* those two take no PTT from the keyer */
+        f.pin[RC_PIN_RADIO_PTT] = mode != 11;
+        radio_modes_call_ended(&rm);
+        CHECK_EQ_STR("ptt off: call ended", f.last_log);
+        CHECK(rm.rc.mute_flag == 0 && !rm.rc.tx_flag && !rm.rc.ptt_by_keyer && !rm.rc.ptt_by_rtp);
+        if (mode != 2 && mode != 12 && !(mode == 7 && rm.rc.ic2725_flag))
+            CHECK_EQ_INT(mode == 11, f.pin[RC_PIN_RADIO_PTT]);
+        /* the next call can key the radio by audio frames: the keyer does not own the PTT any more */
+        radio_modes_ptt(&rm, 1, false);
+        CHECK(rm.rc.mute_flag != 0 || rm.rc.tx_flag);
+    }
+}
+
+/* After a gap in the audio the next frame with the PTT flag keys the radio again. */
+static void ptt_resumes_after_an_audio_gap(void)
+{
+    static struct radio_modes rm;
+    struct fake f;
+
+    setup(&rm, &f, 16, false);
+    radio_modes_select(&rm);
+    radio_modes_ptt(&rm, 1, false);
+    CHECK(f.pin[RC_PIN_RADIO_PTT]);
+    radio_modes_rtp_timeout(&rm);
+    CHECK(!f.pin[RC_PIN_RADIO_PTT]);
+    radio_modes_ptt(&rm, 1, false);
+    CHECK(f.pin[RC_PIN_RADIO_PTT]);
+}
+
 static void rtp_timeout_releases_the_radio(void)
 {
     static struct radio_modes rm;
@@ -1064,6 +1134,7 @@ int main(void)
     RUN(comm_timeout_extras);
     RUN(wake_consumes_latches);
     RUN(udp_rx_routes_by_group);
+    RUN(udp_rx_hears_the_peer_only);
     RUN(peer_fallback_takes_over_serial);
     RUN(peer_fallback_periodic_and_udp);
     RUN(peer_fallback_shares_firmware_bytes);
@@ -1080,6 +1151,8 @@ int main(void)
     RUN(mode18_mirrors_cat_before_translation);
     RUN(peer_fallback_shares_the_8v_byte);
     RUN(rtp_timeout_releases_the_radio);
+    RUN(call_end_releases_the_radio);
+    RUN(ptt_resumes_after_an_audio_gap);
     RUN(group_b_periodic_waits_for_the_link);
     RUN(group_b_shares_the_connect_byte);
     RUN(group_b_remote_disconnect_marks_the_hangup);

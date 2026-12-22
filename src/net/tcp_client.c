@@ -15,6 +15,9 @@ void tcp_client_init(struct tcp_client *c, const struct tcp_client_hal *hal)
 bool tcp_client_open(struct tcp_client *c)
 {
     c->connected = false;
+    c->recv_complete = false;
+    c->recv_len = 0;
+    c->recv_buf[0] = '\0';
     c->pcb = c->hal.tcp_new(c->hal.ctx);
     return c->pcb >= 0;
 }
@@ -143,9 +146,7 @@ void tcp_client_on_recv(struct tcp_client *c, const uint8_t *data, size_t len, i
         print_text(c, 3, "dyndns: closed by the server\n");
         return;
     }
-    /* Quirk, kept: each callback invocation starts the scratch buffer over at offset 0 rather than appending, so a reply
-     * split across more than one TCP push loses the earlier part. */
-    c->recv_len = 0;
+    /* A reply can arrive in several buffers: the parts of one connection are joined, so its start is not lost. */
     for (size_t i = 0; i < len && c->recv_len < TCP_CLIENT_RECV_MAX; ++i) {
         c->recv_buf[c->recv_len++] = (char)data[i];
         print_text(c, 4, "%c", (char)data[i]);

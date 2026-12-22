@@ -590,6 +590,53 @@ static void test_replay_resync_and_seq_error(void)
     CHECK_EQ_INT(0, f.ck.event_count);
 }
 
+/* An event far ahead of the clock (two events queued, so nothing resynchronises) must not hold the PTT until its time. */
+static void test_replay_far_event_does_not_hold_ptt(void)
+{
+    struct fixture f;
+    setup(&f, false);
+    run(&f, 2);
+    CHECK(push(&f.ck, 4000, 0, false));
+    CHECK(push(&f.ck, 4000000, 1, false));
+    f.ck.events[1].key = 0;
+    run(&f, 100);
+    CHECK_EQ_INT(0, f.ck.event_count);
+    CHECK(!f.ck.key_down);
+    run(&f, 2000);
+    CHECK(!f.ck.ptt_on);
+}
+
+/* The end of a call empties the queues and drops the outputs. */
+static void test_abort_drops_queue_and_outputs(void)
+{
+    struct fixture f;
+    setup(&f, false);
+    run(&f, 2);
+    CHECK(push(&f.ck, 4000, 0, false));
+    CHECK(push(&f.ck, 5000, 1, false));
+    run(&f, 20);
+    CHECK(f.ck.key_down && f.ck.ptt_on);
+    cw_keyer_abort(&f.ck);
+    CHECK(!f.ck.key_down && !f.ck.ptt_on);
+    CHECK_EQ_INT(0, f.ck.event_count);
+    CHECK(!cw_keyer_rx_hold(&f.ck));
+    run(&f, 50);
+    CHECK(!f.ck.ptt_on);
+}
+
+/* A dah length of 0 would run the element counter through 65535. */
+static void test_zero_weight_gives_a_short_dah(void)
+{
+    struct fixture f;
+    setup(&f, true);
+    f.ck.cfg.weight = 0;
+    f.ck.in.paddle_ring_closed = true;
+    run(&f, 2);
+    f.ck.in.paddle_ring_closed = false;
+    run(&f, 1000);
+    CHECK(!f.ck.key_active);
+}
+
 static void test_replay_aligned_clock_is_kept(void)
 {
     struct fixture f;
@@ -1107,6 +1154,9 @@ int main(void)
     RUN(test_replay_holds_a_repeated_key_down);
     RUN(test_replay_without_delay_plays_late_events_at_once);
     RUN(test_replay_resync_and_seq_error);
+    RUN(test_replay_far_event_does_not_hold_ptt);
+    RUN(test_abort_drops_queue_and_outputs);
+    RUN(test_zero_weight_gives_a_short_dah);
     RUN(test_replay_aligned_clock_is_kept);
     RUN(test_key_stuck_timeout);
     RUN(test_rx_hold);

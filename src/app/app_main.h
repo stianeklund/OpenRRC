@@ -129,7 +129,8 @@ struct app {
     bool link_up_seen;              /* previous pass saw the link up */
     bool link_started;              /* 1 s slot 10 already started the listeners */
     bool resolving_dns;             /* re-entrancy guard for blocking sip_resolve */
-    bool sip_receiving;             /* a SIP datagram is being handled (it may run the main loop: DNS wait, settle wait) */
+    bool sip_receiving;             /* a SIP datagram is being handled (it may run the main loop: the settle wait) */
+    uint32_t sip_nonce_key;         /* 0 = not drawn yet; see caller_nonce */
     uint8_t local_ip[4];
     struct platform_net_params net_params;
     struct discovery discovery;
@@ -199,9 +200,11 @@ void app_uart_isr(struct app *a, enum uart_id id, uint8_t iir);
  * Applied at boot on a control panel in a mode other than 0 and 11, and after the console's test preset. */
 void app_keyer_apply_settings(struct app *a);
 
-/* Start of an HTTP upload: an active call is hung up and the radio modes stop placing calls (a flag that is never cleared;
- * the update reboots the unit). */
+/* An HTTP upload by a logged-in client: an active call is hung up and the radio modes stop placing calls, until
+ * app_resume_call or the restart after the update. */
 void app_suspend_call(struct app *a);
+/* The upload did not install anything: the radio modes may place calls again. */
+void app_resume_call(struct app *a);
 
 /* Debug menu toggles that other modules read; the new value is pushed to them. */
 enum app_debug_flag { APP_DEBUG_DEBUG2, APP_DEBUG_ICOM_MIC, APP_DEBUG_MODE10, APP_DEBUG_WINKEYER };

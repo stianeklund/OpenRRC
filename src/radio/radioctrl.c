@@ -16,6 +16,8 @@ enum {
     KEEPALIVE_IDLE_TICKS = 15,
     CALL_STATE_IN_CALL = 2,
     RESOLVE_FAILED = 0xff,
+    RESOLVE_RETRY_SECONDS = 30,
+    SEND_FAILURES_MAX = 10,
     POWER_UNKNOWN = 2,
     POWER_SAMPLES = 3,
     POWER_SLOW_TICKS = 100,
@@ -126,6 +128,11 @@ void radioctrl_set_peer(struct radioctrl *rc, const uint8_t ip[4])
 {
     memcpy(rc->peer_ip, ip, 4);
     rc->peer_known = true;
+}
+
+bool radioctrl_from_peer(const struct radioctrl *rc, const uint8_t ip[4])
+{
+    return in_call(rc) && rc->peer_known && memcmp(rc->peer_ip, ip, 4) == 0;
 }
 
 void radioctrl_set_tx_port(struct radioctrl *rc, uint16_t port)
@@ -256,9 +263,14 @@ bool radioctrl_send(struct radioctrl *rc, const uint8_t *data, size_t len, enum 
         buf[pos++] = RADIOCTRL_CAT_END;
     if (!rc->hal.udp_send(rc->hal.ctx, RC_SOCK_RADIO, rc->peer_ip, rc->tx_port, buf, pos)) {
         logf_(rc, "no buffer for the radio control datagram\n");
-        rc->hal.request_reset(rc->hal.ctx, SEND_FAIL_RESET_MS, SEND_FAIL_RESET_REASON);
+        /* Deviation from v2.95, which restarts after a single one: a short lack of buffers or a lost route is no reason. */
+        if (++rc->send_failures >= SEND_FAILURES_MAX) {
+            rc->send_failures = 0;
+            rc->hal.request_reset(rc->hal.ctx, SEND_FAIL_RESET_MS, SEND_FAIL_RESET_REASON);
+        }
         return false;
     }
+    rc->send_failures = 0;
     return true;
 }
 
@@ -446,6 +458,10 @@ void radioctrl_note_cat_frame(struct radioctrl *rc)
 void radioctrl_switch_receive(struct radioctrl *rc, const uint8_t *data, size_t len,
                               const uint8_t src_ip[4], uint16_t src_port)
 {
+    /* The switch is a device of its own, so the call's peer says nothing about it. Deviation from v2.95, where any sender takes
+     * over: the first device keeps its place until it has been silent for RADIOCTRL_SWITCH_TTL seconds. */
+    if (rc->switch_ttl != 0 && memcmp(rc->switch_ip, src_ip, 4) != 0)
+        return;
     if (rc->switch_ttl == 0)
         logf_(rc, "antenna switch connected from %u.%u.%u.%u port %u\n", src_ip[0], src_ip[1], src_ip[2],
               src_ip[3], src_port);
@@ -509,8 +525,19 @@ static void tick_resolve(struct radioctrl *rc)
 {
     uint8_t ip[4];
 
-    if (rc->resolve_ttl == 0 || rc->resolve_ttl == RESOLVE_FAILED)
+    if (rc->resolve_ttl == 0)
         return;
+    if (rc->resolve_ttl == RESOLVE_FAILED) {
+        /* Deviation from v2.95, which never asks again: a panel that starts before its Internet link then needs a restart
+         * before it connects on its own. */
+        if (++rc->resolve_retry >= RESOLVE_RETRY_SECONDS && rc->hal.network_up(rc->hal.ctx)) {
+            rc->hal.resolve_name(rc->hal.ctx, rc->cfg.sip_contact);
+            rc->resolve_ttl = RADIOCTRL_SIP_PEER_RESOLVE_TTL;
+        } else if (rc->resolve_retry > RESOLVE_RETRY_SECONDS) {
+            rc->resolve_retry = RESOLVE_RETRY_SECONDS;
+        }
+        return;
+    }
     if (rc->hal.resolve_result(rc->hal.ctx, ip)) {
         radioctrl_set_peer(rc, ip);
         rc->resolve_ttl = 0;
@@ -522,6 +549,7 @@ static void tick_resolve(struct radioctrl *rc)
         if (rc->resolve_ttl == 0) {
             logf_(rc, "cannot resolve SIP contact '%s'\n", rc->cfg.sip_contact);
             rc->resolve_ttl = RESOLVE_FAILED;
+            rc->resolve_retry = 0;
         }
     }
 }

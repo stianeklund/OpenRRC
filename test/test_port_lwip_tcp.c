@@ -4,13 +4,14 @@
 #include <string.h>
 
 #include "port/lpc2387/port_lwip.h"
+#include "port/lpc2387/port_lwip_tcp.h"
 #include "lwip/fake.h"
 #include "test.h"
 
 enum { LISTEN_PORT = 23, PEER_PORT = 40000, SLOTS = 14 };
 #define PEER_IP 0x0201a8c0u
 
-enum recv_action { ACTION_NONE, ACTION_CLOSE, ACTION_ABORT, ACTION_NESTED, ACTION_ABORT_TARGET };
+enum recv_action { ACTION_NONE, ACTION_CLOSE, ACTION_ABORT, ACTION_NESTED, ACTION_ABORT_TARGET, ACTION_NESTED_RESET };
 
 struct log {
     unsigned accepts, recvs, sents, errs, connecteds, polls, closes_seen;
@@ -24,6 +25,8 @@ struct log {
     struct tcp_pcb *nested_pcb;     /* ACTION_NESTED: deliver one byte to this pcb from inside the callback */
     int target;                     /* ACTION_ABORT_TARGET: the connection to abort */
     int nested_result;
+    bool busy_inside;
+    bool busy_in_err;
 };
 
 static struct log g_log;
@@ -65,6 +68,10 @@ static void ev_recv(void *ctx, int conn, const uint8_t *d, size_t n)
         g_log.action = ACTION_ABORT_TARGET;
         g_log.target = conn;
         g_log.nested_result = (int)fake_lwip_tcp_data(g_log.nested_pcb, &byte, 1);   /* a nested net poll */
+    } else if (g_log.action == ACTION_NESTED_RESET) {
+        g_log.action = ACTION_NONE;
+        g_log.busy_inside = port_lwip_tcp_busy();
+        fake_lwip_tcp_reset(g_log.nested_pcb, -9);
     } else if (g_log.action == ACTION_ABORT_TARGET) {
         g_log.action = ACTION_NONE;
         g_log.ops->tcp_abort(g_log.ops->ctx, g_log.target);
@@ -72,7 +79,7 @@ static void ev_recv(void *ctx, int conn, const uint8_t *d, size_t n)
 }
 
 static void ev_sent(void *ctx, int conn, size_t acked) { (void)ctx; ++g_log.sents; g_log.last_conn = conn; g_log.acked += acked; }
-static void ev_err(void *ctx, int conn, int err) { (void)ctx; ++g_log.errs; g_log.last_conn = conn; g_log.last_err = err; }
+static void ev_err(void *ctx, int conn, int err) { (void)ctx; g_log.busy_in_err = port_lwip_tcp_busy(); ++g_log.errs; g_log.last_conn = conn; g_log.last_err = err; }
 static void ev_connected(void *ctx, int conn, int err) { (void)ctx; ++g_log.connecteds; g_log.last_conn = conn; g_log.last_connected_err = err; }
 static void ev_poll(void *ctx, int conn) { (void)ctx; ++g_log.polls; g_log.last_conn = conn; }
 
@@ -209,7 +216,8 @@ static void test_close_detaches_callbacks(void)
     CHECK_EQ_INT(0, ops->tcp_close(ops->ctx, conn));               /* a second close is harmless */
 }
 
-static void test_close_failure_keeps_connection(void)
+/* No memory for the FIN: the caller is done with the connection at once, and the poll timer tries again until lwIP takes it. */
+static void test_close_without_memory_is_retried(void)
 {
     const struct net_stack_ops *ops = start();
     struct tcp_pcb *pcb;
@@ -218,11 +226,57 @@ static void test_close_failure_keeps_connection(void)
 
     conn = accept_one(ops, &listener, &pcb);
     fake_lwip.tcp_close_error = ERR_MEM;
-    CHECK_EQ_INT(ERR_MEM, ops->tcp_close(ops->ctx, conn));
-    CHECK_EQ_INT(0, (int)fake_lwip_tcp_data(pcb, d, sizeof d));    /* still wired to the application */
-    CHECK_EQ_INT(3, (int)g_log.recv_bytes);
-    fake_lwip.tcp_close_error = 0;
     CHECK_EQ_INT(0, ops->tcp_close(ops->ctx, conn));
+    CHECK(!pcb->closed);
+    CHECK_EQ_INT(0, (int)fake_lwip_tcp_data(pcb, d, sizeof d));    /* thrown away, the window still opens */
+    CHECK_EQ_INT(0, (int)g_log.recv_bytes);
+    CHECK_EQ_INT(3, (int)fake_lwip.tcp_recved_total);
+    CHECK_EQ_INT(0, fake_lwip.live_pbufs);
+    CHECK_EQ_INT(-1, ops->tcp_write(ops->ctx, conn, d, sizeof d)); /* gone for the application */
+    CHECK_EQ_INT(0, (int)fake_lwip_tcp_poll(pcb));                 /* still no memory: stays, no abort from a poll callback */
+    CHECK(!pcb->closed);
+    CHECK_EQ_INT(0, (int)fake_lwip.tcp_aborts);
+    CHECK(ops->tcp_new(ops->ctx) != conn);                         /* the handle is not given out meanwhile */
+    fake_lwip.tcp_close_error = 0;
+    CHECK_EQ_INT(0, (int)fake_lwip_tcp_poll(pcb));
+    CHECK(pcb->closed);
+    CHECK_EQ_INT(0, (int)g_log.polls);
+    CHECK_EQ_INT(conn, ops->tcp_new(ops->ctx));                    /* free again */
+}
+
+static void test_reset_while_closing_frees_the_slot(void)
+{
+    const struct net_stack_ops *ops = start();
+    struct tcp_pcb *pcb;
+    int listener, conn;
+
+    conn = accept_one(ops, &listener, &pcb);
+    fake_lwip.tcp_close_error = ERR_MEM;
+    CHECK_EQ_INT(0, ops->tcp_close(ops->ctx, conn));
+    fake_lwip_tcp_reset(pcb, -9);
+    CHECK_EQ_INT(0, (int)g_log.errs);                              /* the application already let go */
+    CHECK_EQ_INT(conn, ops->tcp_new(ops->ctx));
+}
+
+/* The pcb dies inside its own callback: lwIP must hear ERR_ABRT, or it goes on using the freed pcb. */
+static void test_reset_inside_a_callback_of_the_same_pcb(void)
+{
+    const struct net_stack_ops *ops = start();
+    struct tcp_pcb *pcb;
+    uint8_t d[4] = { 0 };
+    int listener;
+
+    accept_one(ops, &listener, &pcb);
+    CHECK(!port_lwip_tcp_busy());
+    CHECK(!ops->busy(ops->ctx));
+    g_log.nested_pcb = pcb;
+    g_log.action = ACTION_NESTED_RESET;
+    CHECK_EQ_INT(ERR_ABRT, (int)fake_lwip_tcp_data(pcb, d, sizeof d));
+    CHECK(g_log.busy_inside);
+    CHECK(g_log.busy_in_err);                                      /* a consumer in the error event must not poll either */
+    CHECK_EQ_INT(1, (int)g_log.errs);
+    CHECK(!port_lwip_tcp_busy());
+    CHECK_EQ_INT(0, fake_lwip.live_pbufs);
 }
 
 static void test_reset_reports_error_and_frees_handle(void)
@@ -440,7 +494,9 @@ int main(void)
     RUN(test_refused_connection);
     RUN(test_refusal_after_consumer_closed_it);
     RUN(test_close_detaches_callbacks);
-    RUN(test_close_failure_keeps_connection);
+    RUN(test_close_without_memory_is_retried);
+    RUN(test_reset_while_closing_frees_the_slot);
+    RUN(test_reset_inside_a_callback_of_the_same_pcb);
     RUN(test_reset_reports_error_and_frees_handle);
     RUN(test_abort);
     RUN(test_close_inside_recv_callback);

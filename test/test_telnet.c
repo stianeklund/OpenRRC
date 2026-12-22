@@ -12,6 +12,9 @@ struct fake {
     char log[256][96];
     int log_count;
     size_t sndbuf;
+    int yields;
+    int yields_allowed;
+    struct telnet_session *drain;
 };
 
 static int fk_tcp_new(void *ctx) { (void)ctx; return 1; }
@@ -35,6 +38,16 @@ static void fk_log(void *ctx, const char *line)
 static uint8_t fk_level(void *ctx) { return ((struct fake *)ctx)->level; }
 static void fk_attach(void *ctx) { ((struct fake *)ctx)->attach++; }
 static void fk_detach(void *ctx) { ((struct fake *)ctx)->detach++; }
+
+static bool fk_yield(void *ctx)
+{
+    struct fake *f = ctx;
+    if (++f->yields > f->yields_allowed)
+        return false;
+    if (f->drain != NULL)
+        (void)telnet_send_buffer(f->drain);
+    return true;
+}
 
 static struct telnet_hal make_hal(struct fake *f)
 {
@@ -283,6 +296,34 @@ static void test_flush_is_limited_by_the_tcp_send_buffer(void)
 }
 
 /* The room the console's trace lines are measured against: the free part of the send queue, no limit without a session. */
+/* A full queue waits for the network, except where the network cannot run (inside a TCP callback): then it is flushed at once. */
+static void test_a_full_queue_waits_only_while_the_network_runs(void)
+{
+    struct fake f = {0};
+    struct telnet_hal hal = make_hal(&f);
+    struct telnet_session t;
+    hal.yield = fk_yield;
+    telnet_init(&t, &hal, NULL);
+    telnet_on_accept(&t, 1);
+    telnet_send_buffer(&t);
+    for (int i = 0; i < TELNET_TX_RING; ++i)
+        CHECK_EQ_INT('a', telnet_putchar(&t, 'a'));
+    CHECK_EQ_INT(0, f.yields);
+
+    CHECK_EQ_INT('b', telnet_putchar(&t, 'b'));     /* refused: one question, no spinning */
+    CHECK_EQ_INT(1, f.yields);
+    CHECK_EQ_INT(1, t.tx_len);
+
+    while (t.tx_len < TELNET_TX_RING)
+        telnet_putchar(&t, 'c');
+    f.yields = 0;
+    f.yields_allowed = 5;
+    f.drain = &t;
+    telnet_putchar(&t, 'd');                        /* the first turn of the network empties the queue */
+    CHECK_EQ_INT(1, f.yields);
+    CHECK_EQ_INT(1, t.tx_len);
+}
+
 static void test_tx_room_is_the_free_send_queue(void)
 {
     struct fake f = {0};
@@ -364,6 +405,7 @@ int main(void)
     RUN(test_rx_ring_keeps_order_across_the_wrap);
     RUN(test_output_leaves_in_order_over_several_flushes);
     RUN(test_tx_room_is_the_free_send_queue);
+    RUN(test_a_full_queue_waits_only_while_the_network_runs);
     RUN(test_flush_is_limited_by_the_tcp_send_buffer);
     RUN(test_console_getchar_blocked_while_awaiting_password);
     return test_report("telnet");

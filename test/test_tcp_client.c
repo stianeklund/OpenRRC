@@ -74,7 +74,7 @@ static void test_write_leaves_the_flags_alone(void)
     CHECK(tcp_client_send_complete(&c));
 }
 
-static void test_recv_overwrites_not_concatenates(void)
+static void test_recv_joins_the_parts_of_one_connection(void)
 {
     struct fake f = {0};
     struct tcp_client_hal hal = make_hal(&f);
@@ -85,9 +85,18 @@ static void test_recv_overwrites_not_concatenates(void)
     tcp_client_on_recv(&c, (const uint8_t *)"first", 5, 0);
     CHECK_EQ_STR("first", tcp_client_reply(&c));
     tcp_client_on_recv(&c, (const uint8_t *)"second", 6, 0);
-    CHECK_EQ_STR("second", tcp_client_reply(&c)); /* not "firstsecond" */
+    CHECK_EQ_STR("firstsecond", tcp_client_reply(&c));
     CHECK(tcp_client_recv_complete(&c));
     CHECK(!tcp_client_recv_complete(&c)); /* pops once */
+
+    static uint8_t big[TCP_CLIENT_RECV_MAX + 10];
+    memset(big, 'x', sizeof big);
+    tcp_client_on_recv(&c, big, sizeof big, 0);
+    CHECK_EQ_INT(TCP_CLIENT_RECV_MAX, (int)strlen(tcp_client_reply(&c)));   /* cut, terminated */
+
+    CHECK(tcp_client_open(&c));                                             /* a new connection starts empty */
+    CHECK_EQ_STR("", tcp_client_reply(&c));
+    CHECK(!tcp_client_recv_complete(&c));
 }
 
 static void test_connect_failure_closes_pcb(void)
@@ -120,7 +129,7 @@ int main(void)
 {
     RUN(test_connect_and_sent_completion);
     RUN(test_write_leaves_the_flags_alone);
-    RUN(test_recv_overwrites_not_concatenates);
+    RUN(test_recv_joins_the_parts_of_one_connection);
     RUN(test_connect_failure_closes_pcb);
     RUN(test_err_callback_marks_closed);
     return test_report("tcp_client");

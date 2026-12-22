@@ -20,6 +20,10 @@ static const char HTTP_401_BODY[] =
 /* The status line alone, sent with the connection's close flag set, so the close ends the
  * answer for the browser. */
 static const char HTTP_404_BODY[] = "HTTP/1.0 404 Not Found\r\n";
+static const char HTTP_403_BODY[] =
+    "HTTP/1.0 403 Forbidden\r\nContent-Type: text/html\r\n\r\n"
+    "<html><body><h1>403: this request came from another web site</h1>"
+    "<p>Open the page of the unit itself and try again. A proxy in between must pass on the Host header.</p></body></html>\r\n";
 
 static bool accounts_any_configured(const struct http_accounts *a);
 
@@ -42,6 +46,11 @@ void http_send_401(struct http_server *s, struct http_conn *c)
 void http_send_404(struct http_server *s, struct http_conn *c)
 {
     http_send(s, c, HTTP_404_BODY, sizeof(HTTP_404_BODY) - 1);
+}
+
+void http_send_403(struct http_server *s, struct http_conn *c)
+{
+    http_send(s, c, HTTP_403_BODY, sizeof(HTTP_403_BODY) - 1);
 }
 
 /* Change the asset URLs with the UI revision so cached assets cannot outlive their markup. */
@@ -139,6 +148,7 @@ struct http_conn *http_server_on_accept(struct http_server *s, int pcb)
 }
 
 static void upload_end_writing(struct http_server *s);
+static void upload_resume_call(struct http_server *s);
 
 void http_server_on_close(struct http_server *s, struct http_conn *c)
 {
@@ -152,6 +162,7 @@ void http_server_on_close(struct http_server *s, struct http_conn *c)
     }
     if (s->upload.active && s->upload.owner_pcb == c->pcb) {
         upload_end_writing(s);
+        upload_resume_call(s);
         s->upload.active = false;
     }
     logf_(s, 1, "http: connection %d closed", (int)(c - s->conns));
@@ -315,6 +326,57 @@ static void apply_header_line(struct http_server *s, struct http_conn *c, const 
     raise_to_default_level(s, c);
 }
 
+/* ---- requests from other sites ---------------------------------------- */
+
+static char lower(char ch) { return ch >= 'A' && ch <= 'Z' ? (char)(ch + ('a' - 'A')) : ch; }
+
+/* The text after `name` (in lower case, with its colon) and blanks; NULL when it is another header. */
+static const char *header_text(const char *line, const char *name)
+{
+    for (; *name != '\0'; ++name, ++line) {
+        if (lower(*line) != *name)
+            return NULL;
+    }
+    while (*line == ' ' || *line == '\t')
+        ++line;
+    return line;
+}
+
+/* FNV-1a of "host:port" up to the path. The names stay out of RAM: a connection has no room for them. */
+static uint64_t site_hash(const char *site)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+
+    for (; *site != '\0' && *site != '/' && *site != ' ' && *site != '\t'; ++site)
+        h = (h ^ (uint8_t)lower(*site)) * 0x100000001b3ull;
+    return h != 0 ? h : 1;
+}
+
+static void note_site(struct http_conn *c, const char *line)
+{
+    const char *site = header_text(line, "host:");
+
+    if (site != NULL) {
+        c->host_hash = site_hash(site);
+        return;
+    }
+    site = header_text(line, "origin:");
+    if (site == NULL)
+        site = header_text(line, "referer:");
+    if (site == NULL || *site == '\0')
+        return;
+    const char *authority = text_find(site, "://");
+    const uint64_t h = site_hash(authority != NULL ? authority + 3 : site);   /* "null" is a site of its own */
+    if (c->origin_hash != 0 && c->origin_hash != h)
+        c->origin_conflict = true;
+    c->origin_hash = h;
+}
+
+bool http_server_conn_foreign(const struct http_conn *c)
+{
+    return c->origin_conflict || (c->origin_hash != 0 && c->origin_hash != c->host_hash);
+}
+
 static void headers_done(struct http_server *s, struct http_conn *c)
 {
     /* The blank line counts too: a request without any header (not even Host) gets the default level, so it is not
@@ -376,10 +438,33 @@ static void upload_end_writing(struct http_server *s)
     s->upload.writing = false;
 }
 
+static void *suspend_ctx(const struct http_server *s)
+{
+    return s->hal.suspend_ctx != NULL ? s->hal.suspend_ctx : s->hal.ctx;
+}
+
+/* Deviation from v2.95, which hangs up on the request line, before the login is known: anybody could end a call. Here it is
+ * done from the first body byte, which only a logged-in client reaches. */
+static void upload_suspend_call(struct http_server *s)
+{
+    s->upload.call_suspended = true;
+    if (s->hal.suspend_call != NULL)
+        s->hal.suspend_call(suspend_ctx(s));
+}
+
+/* The upload ended without a new firmware: calls are allowed again (v2.95 blocks them until the next restart). */
+static void upload_resume_call(struct http_server *s)
+{
+    if (s->upload.call_suspended && s->hal.resume_call != NULL)
+        s->hal.resume_call(suspend_ctx(s));
+    s->upload.call_suspended = false;
+}
+
 static void upload_abort(struct http_server *s, const char *why)
 {
     if (s->hal.log) s->hal.log(s->hal.ctx, LOG_TAG(LOG_WEB, LOG_WARN), why);
     upload_end_writing(s);
+    upload_resume_call(s);
     s->upload.active = false;
 }
 
@@ -407,6 +492,8 @@ static void upload_result(struct http_server *s, struct http_conn *c, struct fw_
     }
     if (staged && !accepted && s->hal.reject_staging)
         s->hal.reject_staging(staging_ctx(s));
+    if (!accepted)
+        upload_resume_call(s);
     upload_send_result(s, c, wire);
     s->upload.active = false;
     http_finish(s, c);   /* the close flag is set */
@@ -426,16 +513,9 @@ static void upload_finish(struct http_server *s, struct http_conn *c)
     upload_result(s, c, r, staged);
 }
 
-static void upload_suspend_call(const struct http_server *s)
-{
-    if (s->hal.suspend_call != NULL)
-        s->hal.suspend_call(s->hal.suspend_ctx != NULL ? s->hal.suspend_ctx : s->hal.ctx);
-}
-
 static void upload_feed_line(struct http_server *s, struct http_conn *c, const char *line)
 {
     struct http_upload_state *u = &s->upload;
-    upload_suspend_call(s);
     switch (u->step) {
     case 1: /* seeking Content-Type / boundary */
         if (text_find(line, "Content-Type:") && text_find(line, "boundary=")) {
@@ -618,8 +698,8 @@ static void start_post(struct http_server *s, struct http_conn *c, const char *r
             send_and_close(s, c, http_send_404); /* a second concurrent upload is rejected, as in v2.95 */
             return;
         }
-        upload_suspend_call(s);
         s->upload.active = true;
+        s->upload.call_suspended = false;
         s->upload.owner_pcb = c->pcb;
         s->upload.step = 1;
         s->upload.boundary_len = 0;
@@ -651,8 +731,11 @@ static void process_line(struct http_server *s, struct http_conn *c, const char 
         return;
     }
 
-    if (line[0] != '\0')
+    if (line[0] != '\0') {
+        if (!c->header_done)
+            note_site(c, line);
         apply_header_line(s, c, line);
+    }
 
     if (line[0] == '\0') {
         if (c->method == HTTP_METHOD_GET || c->unknown_method) {
@@ -666,11 +749,18 @@ static void process_line(struct http_server *s, struct http_conn *c, const char 
             /* End of the request headers. A POST that has no login level is dropped here, whatever
              * handler it is for, and answered with 401; a guest login is enough at this point (the handlers may be stricter). */
             c->header_done = true;
-            if (c->auth == HTTP_AUTH_NONE) {
+            /* Deviation from v2.95: a page of another site cannot change the unit through the login the browser remembers. */
+            const bool foreign = http_server_conn_foreign(c);
+            if (c->auth == HTTP_AUTH_NONE || foreign) {
                 if (strcmp(c->post_path, "/flash") == 0 && s->upload.owner_pcb == c->pcb)
                     s->upload.active = false;
                 c->method = HTTP_METHOD_NONE;
-                http_send_401(s, c);
+                if (c->auth == HTTP_AUTH_NONE) {
+                    http_send_401(s, c);
+                } else {
+                    logf_(s, 0, "http: POST %s from another web site refused", c->post_path);
+                    http_send_403(s, c);
+                }
                 http_finish(s, c);
                 return;
             }

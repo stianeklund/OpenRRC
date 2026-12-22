@@ -187,6 +187,8 @@ struct rtp {
 
     uint32_t rx_ssrc;
     bool rx_ssrc_changed;
+    bool ptt_seq_valid;
+    uint16_t ptt_seq;     /* sequence number of the packet whose PTT state is in force */
     bool rx_audio_skipped;      /* main loop: packets were dropped for audio_off since the last one handed to the queue */
     uint16_t last_seq;
     bool last_seq_valid;  /* a frame has been played since rtp_enable (set by the audio interrupt) */

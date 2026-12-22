@@ -322,7 +322,7 @@ static void tick_idle(struct dyndns *d, const struct dyndns_config *now)
         --d->prescaler;
         return;
     }
-    d->prescaler = (uint16_t)d->reload;
+    d->prescaler = d->reload;
     if (!d->loaded) {
         if (!load_config(d, now)) {
             d->last_error = DYNDNS_ERR_CONFIG_REJECTED;
@@ -330,7 +330,7 @@ static void tick_idle(struct dyndns *d, const struct dyndns_config *now)
             return;
         }
         d->loaded = true;
-        d->prescaler = (uint16_t)d->reload;
+        d->prescaler = d->reload;
     }
     dprint(d, 3, "dyndns: next check in %u s\n", (unsigned)d->prescaler);
     start_check(d);
@@ -429,9 +429,17 @@ static void tick_check_answer(struct dyndns *d)
     }
 }
 
+/* The status line, the headers and the first word of the body may come in separate segments. */
+static bool answer_has_body(char *reply)
+{
+    const char *p = text_find(reply, "\r\n\r\n");
+
+    return p != NULL && p[4 + strspn(p + 4, " \r\n")] != '\0';
+}
+
 static void tick_provider_answer(struct dyndns *d)
 {
-    if (tcp_client_recv_complete(&d->tcp)) {
+    if (tcp_client_recv_complete(&d->tcp) && answer_has_body(d->tcp.recv_buf)) {
         dprint(d, 3, "dyndns: reply from %s:\n%s\n", d->cfg.dyndns_update_host, d->tcp.recv_buf);
         if (parse_update_answer(d, d->tcp.recv_buf)) {
             dprint(d, 0, "dyndns: updated %s to %s\n", d->cfg.hostname, d->external_ip_text);

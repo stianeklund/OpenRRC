@@ -20,7 +20,7 @@ void rtp_ptt_off(const struct rtp_ptt_off_config *cfg, const struct rtp_ptt_off_
 {
     if (cfg->control_panel)
         return;
-    hal->log(hal->ctx, LOG_TAG(LOG_RADIO, LOG_WARN), "ptt off: rtp timeout");
+    hal->log(hal->ctx, LOG_TAG(LOG_RADIO, LOG_WARN), cfg->reason != NULL ? cfg->reason : "ptt off: rtp timeout");
     hal->cancel_delayed_release(hal->ctx);
     hal->clear_tx_memo(hal->ctx);
 

@@ -120,6 +120,9 @@ void app_keyer_tick_1ms(void *ctx)
 
     keyer_refresh_live_settings(a);
     keyer_sample_inputs(a);
+    /* The paddle keyer and the WinKeyer engine feed one event queue at the radio, so they stamp their events with one clock:
+     * with two, switching between them would play events late or out of order. */
+    a->keyer.cp_tick = a->winkeyer.now_ms;
     cw_keyer_tick_1ms(&a->keyer);
 }
 

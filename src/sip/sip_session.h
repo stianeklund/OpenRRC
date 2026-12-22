@@ -83,6 +83,8 @@ struct sip_session_hal {
     /* Wait until the radio settled after the old call of a same-caller re-INVITE was dropped (the main loop keeps
      * running meanwhile). May be NULL. */
     void (*settle_wait)(void *ctx);
+    /* Is `nonce` one this unit issued to `ip` a short time ago? May be NULL (then any nonce is accepted). */
+    bool (*nonce_valid)(void *ctx, const char *nonce, const uint8_t ip[4]);
 };
 
 struct sip_session_config {
@@ -107,7 +109,7 @@ struct sip_session {
     struct sip_peer peer;         /* where datagrams go */
     char peer_user_agent[SIP_USER_AGENT_MAX + 1];
     char peer_host_name[SIP_HOST_MAX + 1];
-    char call_id[SIP_CALL_ID_MAX + 1];
+    char call_id[SIP_CALL_ID_MAX + 1];   /* of the INVITE that started the call, sent or received */
 
     uint8_t auth_retries;
     uint8_t tx_timeout;
@@ -126,11 +128,16 @@ void sip_session_init(struct sip_session *s, const struct sip_session_hal *hal,
 /* Run a command. Invalid for the current state: ignored. */
 void sip_session_command(struct sip_session *s, enum sip_command cmd, const char *arg);
 
-/* A parsed datagram arrived from `src`; `rx` is reused as scratch for the reply. */
+/* Do the credentials of a received INVITE (or this unit's settings) let the caller in? */
+bool sip_session_invite_allowed(const struct sip_session *s, const struct sip_msg *rx, const struct sip_peer *src);
+
+/* A parsed datagram arrived from `src`; `rx` is reused as scratch for the reply. The caller has checked that the message
+ * may act on the session: sip_transport_receive is the gate. */
 void sip_session_receive(struct sip_session *s, struct sip_msg *rx, const struct sip_peer *src);
 
 /* Replies used by the transport filter without touching the call state. */
 void sip_session_reply_busy(struct sip_session *s, struct sip_msg *rx, const struct sip_peer *src);
+void sip_session_reply_ok(struct sip_session *s, struct sip_msg *rx, const struct sip_peer *src);
 void sip_session_reply_options(struct sip_session *s, struct sip_msg *rx, const struct sip_peer *src);
 
 /* Once per second, first step of the RTP timeout handling: the command timeout. Returns true on the

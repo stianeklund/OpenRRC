@@ -7,6 +7,8 @@ static struct net_glue *self(void *ctx) { return ctx; }
 
 static bool have_stack(const struct net_glue *g) { return g->ops != NULL; }
 
+static bool stack_busy(const struct net_glue *g) { return g->ops->busy != NULL && g->ops->busy(g->ops->ctx); }
+
 static bool wired_up(const struct net_glue *g)
 {
     return g->env.eth_running != NULL && *g->env.eth_running && g->env.eth->link_up && !eth_prefer_pending(g->env.eth);
@@ -84,7 +86,7 @@ static void net_poll(void *ctx)
 {
     struct net_glue *g = self(ctx);
 
-    if (!have_stack(g) || g->env.eth_running == NULL || !*g->env.eth_running)
+    if (!have_stack(g) || g->env.eth_running == NULL || !*g->env.eth_running || stack_busy(g))
         return;
     for (unsigned i = 0; i < NET_GLUE_RX_BURST; ++i) {
         struct eth_rx_frame frame;
@@ -296,7 +298,7 @@ void net_glue_tick_1s(struct net_glue *g)
 
 void net_glue_tick_100ms(struct net_glue *g)
 {
-    if (!have_stack(g))
+    if (!have_stack(g) || stack_busy(g))
         return;
     if (g->dhcp_pending && wired_up(g)) {
         g->dhcp_pending = false;

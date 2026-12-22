@@ -148,8 +148,12 @@ void radio_modes_peer_announce(struct radio_modes *rm, bool is_nano, uint8_t pee
  * a radio unit releases the radio's PTT. */
 void radio_modes_rtp_timeout(struct radio_modes *rm);
 
-/* Datagram received on the radio socket (the per-mode UDP callbacks). */
-void radio_modes_udp_rx(struct radio_modes *rm, const uint8_t *data, size_t len, uint16_t src_port);
+/* The call is over: if the radio transmits, release its PTT the way the mode needs, and forget who keyed it. */
+void radio_modes_call_ended(struct radio_modes *rm);
+
+/* Datagram received on the radio socket (the per-mode UDP callbacks). Only the other end of the call is heard
+ * (radioctrl_from_peer). */
+void radio_modes_udp_rx(struct radio_modes *rm, const uint8_t *data, size_t len, const uint8_t src_ip[4], uint16_t src_port);
 
 /* The COM2 poller closed a frame. Only the mode 4 supervisor reads this flag, so it lands in the mode A state
  * (or, in the other groups, in the instance the peer fallback runs on). */

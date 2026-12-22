@@ -99,7 +99,7 @@ struct dyndns {
     struct tcp_client tcp;
     struct dyndns_config cfg;
     bool loaded;           /* the loader accepted the settings */
-    uint16_t prescaler;    /* ticks until the next check */
+    uint32_t prescaler;    /* ticks until the next check */
     uint32_t reload;       /* what the prescaler is reloaded with */
     int32_t timer;         /* ticks left for the current wait; stops at -1 */
     char credentials_b64[DYNDNS_CRED_MAX];

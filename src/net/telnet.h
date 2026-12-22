@@ -45,9 +45,9 @@ struct telnet_hal {
     /* Redirect the shared debug console's output/input to this session, or restore it. */
     void (*console_attach)(void *ctx);
     void (*console_detach)(void *ctx);
-    /* Optional: bounded busy-wait while the send ring is full. May be NULL; telnet_putchar then gives up after one
-     * flush attempt. */
-    void (*yield)(void *ctx);
+    /* Optional: one step of a bounded busy-wait while the send ring is full; false: the network cannot run now (the caller is
+     * inside a TCP callback). NULL or false: telnet_putchar gives up after one flush attempt. */
+    bool (*yield)(void *ctx);
     /* Optional: free space of the TCP send buffer (lwIP tcp_sndbuf). A flush sends no more than this
      * (min(snd_buf, queued)); the rest waits for the next acknowledgment. NULL: no limit. */
     size_t (*tcp_sndbuf)(void *ctx, int pcb);
