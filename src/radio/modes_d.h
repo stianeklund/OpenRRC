@@ -112,6 +112,8 @@ struct modes_d_hal {
      * type-3 datagram to the peer's COM1. May be NULL. */
     void (*com1_write)(void *ctx, const uint8_t *data, size_t len);
     void (*udp_com1)(void *ctx, const uint8_t *data, size_t len);
+    /* Mode 20 radio unit: temporary RTP mute, not persisted. Status bits: override=1, effective=2. */
+    uint8_t (*rtp_mute)(void *ctx, int request); /* -1 query, 0 clear, 1 set; NULL means unsupported */
 };
 
 struct modes_d_config {
@@ -184,6 +186,7 @@ struct modes_d {
     /* serial frame buffer */
     uint8_t rx[MODES_D_BUF];
     uint8_t rx_count;
+    bool rrm_discard;        /* discard oversized private control frame through its semicolon */
     uint8_t rx_expect;       /* expected frame length (modes 15, 16) */
 
     /* shared connection state */

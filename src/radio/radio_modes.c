@@ -1230,6 +1230,12 @@ static bool d_wake(void *ctx)
     return wake;
 }
 
+static uint8_t d_rtp_mute(void *ctx, int request)
+{
+    struct radio_modes *rm = from_ctx(ctx);
+    return rm->hal.rtp_mute(rm->hal.ctx, request);
+}
+
 static void init_d(struct radioctrl *rc)
 {
     struct radio_modes *rm = from_rc(rc);
@@ -1262,6 +1268,8 @@ static void init_d(struct radioctrl *rc)
     hal.trace_rx = d_trace_rx;
     hal.com1_write = a_com1_write;
     hal.udp_com1 = d_udp_com1;
+    if (rm->hal.rtp_mute != NULL)
+        hal.rtp_mute = d_rtp_mute;
     memset(&cfg, 0, sizeof cfg);
     rm->group = RADIO_MODES_GROUP_D;
     (void)modes_d_init(&rm->m.d, rc->cfg.mode, &cfg, &hal);

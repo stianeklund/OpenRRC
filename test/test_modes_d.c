@@ -30,6 +30,7 @@ struct fake {
     unsigned remote_disc, v8_start, v8_stop, v8_stat;
     bool v8_fsk;
     char logs[2048];
+    bool rtp_override, saved_off;
 };
 
 static void *ctx_of(struct fake *f) { return f; }
@@ -74,6 +75,12 @@ static void h_led(void *c, unsigned ch, uint16_t pat)
     if (ch == 1) { ++f->led1_calls; f->led1 = pat; }
 }
 static void h_mute(void *c, bool m) { struct fake *f = c; ++f->mute_calls; f->muted = m; }
+static uint8_t h_rtp_mute(void *c, int request)
+{
+    struct fake *f = c;
+    if (request >= 0) f->rtp_override = request != 0;
+    return (uint8_t)((f->rtp_override ? 1u : 0u) | ((f->rtp_override || f->saved_off) ? 2u : 0u));
+}
 static void h_info(void *c, const char *t) { struct fake *f = c; strncpy(f->info, t, 15); }
 static void h_hangup(void *c) { ++((struct fake *)c)->hangups; }
 static void h_call(void *c, bool mark) { struct fake *f = c; ++f->calls; f->call_marked = mark; }
@@ -109,7 +116,8 @@ static void setup(struct modes_d *m, uint8_t mode, bool cp, uint32_t baud)
     fk.answer_state = 2;
     struct modes_d_hal hal = {
         ctx_of(&fk), h_read, h_write, h_flush, h_udp, h_sw, h_pin, h_led, h_mute, h_info, h_hangup,
-        h_call, h_answer, h_codec, h_alive, h_rdisc, h_v8stat, h_v8start, h_v8stop, h_log, NULL, NULL, NULL, NULL};
+        h_call, h_answer, h_codec, h_alive, h_rdisc, h_v8stat, h_v8start, h_v8stop, h_log, NULL, NULL, NULL, NULL,
+        h_rtp_mute};
     struct modes_d_config cfg = {cp, baud, 3, false, 0, true, false, 0, 0, 0};
     CHECK(modes_d_init(m, mode, &cfg, &hal));
     m->in.call_state = 2;
@@ -822,6 +830,81 @@ static void ctrl_cat_passes_unchanged_unless_filtered(void)
     CHECK(occurrences(fk.com, fk.com_len, "RG159;") == 1);
 }
 
+/* Exercise both endpoints and their existing raw CAT datagram path. */
+static void ctrl_rtp_mute_peer(void)
+{
+    struct modes_d control, radio;
+    struct fake control_io, radio_io;
+    setup(&control, MODES_D_CTRL, true, 9600);
+    control_io = fk;
+    control.hal.ctx = &control_io;
+    setup(&radio, MODES_D_CTRL, false, 9600);
+    radio_io = fk;
+    radio.hal.ctx = &radio_io;
+    control.cfg.ts590_pass = MODES_D_CTRL_FILTER;
+    radio.cfg.ts590_pass = MODES_D_CTRL_FILTER;
+
+    memcpy(control_io.in, "RRM1;RRM;RRM0;RRM2;", 19);
+    control_io.in_len = 19;
+    for (unsigned i = 0; i < 3; ++i) {
+        control_io.udp_len = radio_io.udp_len = 0;
+        modes_d_serial_poll(&control);
+        CHECK_EQ_INT(i == 1 ? 4 : 5, control_io.udp_len);
+        CHECK(!control_io.rtp_override);
+        uint8_t packet[MODES_D_BUF] = {0};
+        memcpy(packet + 1, control_io.udp, control_io.udp_len);
+        if (i == 2) radio_io.saved_off = true;
+        modes_d_udp_rx(&radio, packet, control_io.udp_len + 1);
+        CHECK_EQ_INT(0, radio_io.com_len);
+        CHECK_EQ_INT(6, radio_io.udp_len);
+        memcpy(packet + 1, radio_io.udp, radio_io.udp_len);
+        modes_d_udp_rx(&control, packet, radio_io.udp_len + 1);
+    }
+    CHECK_EQ_INT(18, control_io.com_len);
+    CHECK(memcmp(control_io.com, "RRM11;RRM11;RRM01;", 18) == 0);
+    CHECK(!radio_io.rtp_override);
+    unsigned sent = control_io.udp_msgs;
+    modes_d_serial_poll(&control); /* malformed */
+    CHECK_EQ_INT(sent, control_io.udp_msgs);
+
+    uint8_t oversized[260];
+    memset(oversized, 'A', sizeof oversized);
+    memcpy(oversized, "RRM", 3);
+    oversized[sizeof oversized - 1] = ';';
+    memcpy(control_io.in, oversized, sizeof oversized);
+    control_io.in_len = sizeof oversized;
+    control_io.in_pos = 0;
+    modes_d_serial_poll(&control);
+    CHECK_EQ_INT(sent, control_io.udp_msgs);
+    memcpy(control_io.in, "FA;", 3);
+    control_io.in_len = 3;
+    control_io.in_pos = 0;
+    modes_d_serial_poll(&control);
+    CHECK_EQ_INT(sent + 1, control_io.udp_msgs);
+
+    static const uint8_t malformed[][12] = {
+        {0, 'R','R','M','2',';'}, {0, 'R','R','M','1',';','F','A',';'},
+        {0, 'F','A',';','R','R','M','1',';'}, {0, 'R','R','M'}
+    };
+    static const size_t lengths[] = {6, 9, 9, 4};
+    sent = radio_io.udp_msgs;
+    for (unsigned i = 0; i < sizeof lengths / sizeof lengths[0]; ++i)
+        modes_d_udp_rx(&radio, malformed[i], lengths[i]);
+    CHECK_EQ_INT(0, radio_io.com_len);
+    CHECK_EQ_INT(sent, radio_io.udp_msgs);
+    uint8_t huge[MODES_D_UDP_MAX + 1] = {0, 'R', 'R', 'M'};
+    modes_d_udp_rx(&radio, huge, sizeof huge);
+    CHECK_EQ_INT(0, radio_io.com_len);
+
+    control.in.call_state = 0;
+    memcpy(control_io.in, "RRM1;", 5);
+    control_io.in_len = 5;
+    control_io.in_pos = 0;
+    sent = control_io.udp_msgs;
+    modes_d_serial_poll(&control);
+    CHECK_EQ_INT(sent, control_io.udp_msgs);
+}
+
 /* A controller keeps polling after its PS0;: the control unit holds the link down until the controller's PS1;, and a connection
  * request overrides it. */
 static void ctrl_controller_power_off_holds_link_down(void)
@@ -1506,6 +1589,7 @@ int main(void)
     RUN(ctrl_control_unit_sends_no_master_init);
     RUN(ctrl_radio_unit_polls_until_the_radio_reports);
     RUN(ctrl_cat_passes_unchanged_unless_filtered);
+    RUN(ctrl_rtp_mute_peer);
     RUN(ctrl_controller_power_off_holds_link_down);
     RUN(ctrl_ai_tracking);
     RUN(ctrl_keeps_power_query_and_auto_tune);

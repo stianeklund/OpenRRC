@@ -78,6 +78,7 @@ struct radio_modes_hal {
      * radioctrl TX bracket, untraced). com0_trace_rx: trace a frame read from the radio. */
     void (*com0_message)(void *ctx, const uint8_t *data, size_t len);
     void (*com0_trace_rx)(void *ctx, const uint8_t *data, size_t len);
+    uint8_t (*rtp_mute)(void *ctx, int request); /* optional: -1 query, 0 clear, 1 set */
 };
 
 /* Setup values the module configurations need beyond struct radioctrl_config. */

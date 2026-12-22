@@ -148,6 +148,7 @@ struct app {
     char sip_rx[SIP_MSG_TEXT_MAX + 1];       /* NUL-terminated copy of the received datagram */
     struct rtp rtp;
     struct rtp_env rtp_env;
+    bool rtp_mute_override;         /* mode 20 controller request, RAM only; a new call clears it */
     struct audio_coding coding;
     struct audio_mixer mixer;
     struct i2s_audio_io i2s;

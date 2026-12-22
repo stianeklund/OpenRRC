@@ -132,6 +132,9 @@ static void sip_rtp_on(void *c, const uint8_t peer[4], uint16_t peer_port, uint1
 {
     struct app *a = c;
 
+    /* The mode 20 "RRM" mute belongs to the call it was sent in: a new call starts with the saved option only. */
+    a->rtp_mute_override = false;
+    a->rtp_env.audio_off = a->options.audio_off;
     (void)rtp_enable(&a->rtp, peer, peer_port, peer, local_port);
 }
 

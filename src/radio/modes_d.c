@@ -934,6 +934,14 @@ static void ts590_ctrl_power(struct modes_d *m)
 static void ts590_message(struct modes_d *m)
 {
     static const uint8_t ps_off[4] = {'P', 'S', '0', ';'};
+    /* The extension travels over the ordinary CAT link, without local side effects. */
+    if (is_ctrl(m) && is_cp(m) && m->rx_count >= 3 && memcmp(m->rx, "RRM", 3) == 0) {
+        if (in_call(m) && ((m->rx_count == 4 && m->rx[3] == ';') ||
+                           (m->rx_count == 5 && (m->rx[3] == '0' || m->rx[3] == '1') && m->rx[4] == ';')))
+            udp_raw(m, m->rx, m->rx_count);
+        m->rx_count = 0;
+        return;
+    }
     ts590_ctrl_power(m);
     if (memcmp(m->rx, ps_off, 4) != 0 && !m->ctrl_off) {
         m->radio_on = true;
@@ -984,12 +992,18 @@ static void ts590_serial_poll(struct modes_d *m)
     }
     int b;
     while ((b = m->hal.com_read(m->hal.ctx)) != -1) {
+        if (m->rrm_discard) {
+            if (b == ';') m->rrm_discard = false;
+            continue;
+        }
         if (b == ';') {
             m->rx[m->rx_count++] = ';';
             ts590_message(m);
             return;
         }
         if (m->rx_count > 0xf8) {
+            if (is_ctrl(m) && is_cp(m) && memcmp(m->rx, "RRM", 3) == 0)
+                m->rrm_discard = true;
             m->rx_count = 0;
             warn(m, "COM0 receive buffer full");
             continue;
@@ -1003,6 +1017,26 @@ static void ts590_serial_poll(struct modes_d *m)
 static void ts590_udp_rx(struct modes_d *m, const uint8_t *p, size_t len)
 {
     rs_activity(m);
+    /* Never send the private namespace to a physical radio, including malformed
+     * or concatenated datagrams. Only a complete, single command is executed. */
+    if (is_ctrl(m) && !is_cp(m)) {
+        for (size_t i = 0; i + 3 <= len; ++i) {
+            if (memcmp(p + i, "RRM", 3) != 0)
+                continue;
+            int request = -2;
+            if (i == 0 && len == 4 && p[3] == ';')
+                request = -1;
+            else if (i == 0 && len == 5 && (p[3] == '0' || p[3] == '1') && p[4] == ';')
+                request = p[3] - '0';
+            if (request >= -1 && m->hal.rtp_mute != NULL) {
+                const uint8_t status = m->hal.rtp_mute(m->hal.ctx, request);
+                const char reply[] = {'R', 'R', 'M', (char)('0' + (status & 1)),
+                                      (char)('0' + ((status >> 1) & 1)), ';'};
+                udp_raw(m, reply, sizeof reply);
+            }
+            return;
+        }
+    }
     uint8_t msg[MODES_D_BUF];
     memcpy(msg, p, len);
     const size_t out = modes_d_ts590_translate(m, true, msg, len);

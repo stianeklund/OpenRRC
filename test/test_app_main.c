@@ -474,6 +474,31 @@ static void audio_default_volumes_come_from_the_settings_image(void)
     CHECK_EQ_INT(2, app_instance.audio.mic_index);
 }
 
+static void controller_rtp_mute_does_not_change_options(void)
+{
+    struct fake f;
+    start(&f, true);
+    f.program_mode = 20;
+    CHECK_EQ_INT(APP_BOOT_OK, app_boot(&app_instance));
+    struct modes_d_hal *h = &app_instance.radio.m.d.hal;
+    CHECK(h->rtp_mute != NULL);
+    CHECK_EQ_INT(0, h->rtp_mute(h->ctx, -1));
+    CHECK_EQ_INT(3, h->rtp_mute(h->ctx, 1));
+    CHECK(app_instance.rtp_env.audio_off);
+    CHECK(!app_audio_off_get(&app_instance));
+    app_audio_off_set(&app_instance, true);
+    CHECK_EQ_INT(2, h->rtp_mute(h->ctx, 0));
+    CHECK(app_instance.rtp_env.audio_off);
+    app_audio_off_set(&app_instance, false);
+    CHECK(!app_instance.rtp_env.audio_off);
+    CHECK_EQ_INT(0, h->rtp_mute(h->ctx, -1));
+    (void)h->rtp_mute(h->ctx, 1);
+    app_audio_off_set(&app_instance, false);
+    CHECK(app_instance.rtp_env.audio_off);
+    start(&f, true);
+    CHECK(!app_instance.rtp_mute_override);
+}
+
 static void boot_leds_and_banner_state(void)
 {
     struct fake f;
@@ -1500,6 +1525,50 @@ static void send_invite(const char *user_agent, const char *sdp_extra)
     app_udp_rx(&app_instance, PLATFORM_SOCKET_SIP, src, 13000, (const uint8_t *)msg, strlen(msg));
 }
 
+/* The "RRM" mute belongs to the call it was sent in: the next call, from any caller, starts without it. */
+static void controller_rtp_mute_ends_with_the_call(void)
+{
+    static const char *const callers[] = {"RRC1258-aabbccddeeff Mode=20", "RRC1258-aabbccddee00 Mode=20"};
+    struct fake f;
+
+    start(&f, false);
+    f.program_mode = 20;
+    (void)app_boot(&app_instance);
+    app_instance.settings.raw[settings_off_sip_marker] = '\0';   /* no digest password: calls are accepted */
+    struct modes_d_hal *h = &app_instance.radio.m.d.hal;
+
+    send_invite(callers[0], "");
+    sip_session_command(&app_instance.sip, SIP_CMD_ANSWER, NULL);
+    CHECK_EQ_INT(SIP_STATE_IN_CALL, app_instance.sip.state);
+    CHECK_EQ_INT(3, h->rtp_mute(h->ctx, 1));
+
+    /* another caller during the call is refused and does not release the mute */
+    send_invite(callers[1], "");
+    CHECK_EQ_INT(SIP_STATE_IN_CALL, app_instance.sip.state);
+    CHECK_EQ_INT(3, h->rtp_mute(h->ctx, -1));
+
+    for (unsigned i = 0; i < 2; ++i) {
+        const bool saved_off = i == 1;
+        sip_session_command(&app_instance.sip, SIP_CMD_HANGUP, NULL);
+        CHECK_EQ_INT(SIP_STATE_IDLE, app_instance.sip.state);
+        app_audio_off_set(&app_instance, saved_off);
+        send_invite(callers[1], "");
+        sip_session_command(&app_instance.sip, SIP_CMD_ANSWER, NULL);
+        CHECK_EQ_INT(SIP_STATE_IN_CALL, app_instance.sip.state);
+        CHECK(app_instance.rtp_env.audio_off == saved_off);      /* at once, not at the next poll */
+        CHECK_EQ_INT(saved_off ? 2 : 0, h->rtp_mute(h->ctx, -1));
+        (void)h->rtp_mute(h->ctx, 1);
+    }
+
+    /* a restart of the call by the same caller is a new call too */
+    app_audio_off_set(&app_instance, false);
+    f.poll_ticks = true;
+    send_invite(callers[1], "");
+    sip_session_command(&app_instance.sip, SIP_CMD_ANSWER, NULL);
+    CHECK_EQ_INT(SIP_STATE_IN_CALL, app_instance.sip.state);
+    CHECK_EQ_INT(0, h->rtp_mute(h->ctx, -1));
+}
+
 /* An INVITE loads the configured audio and its quality; the RRC-Nano / "Microbit 1274" / PC
  * client cases take 40 ms packets, coding 0 and mono; a=ptime below 20 is ignored. */
 static void sip_peer_decides_the_negotiated_audio(void)
@@ -1899,6 +1968,8 @@ int main(void)
     RUN(radio_write_holds_the_usb_kick);
     RUN(radio_write_bracket_is_inert_on_hardware_uarts);
     RUN(audio_default_volumes_come_from_the_settings_image);
+    RUN(controller_rtp_mute_does_not_change_options);
+    RUN(controller_rtp_mute_ends_with_the_call);
     RUN(external_power_led_pattern);
     RUN(scheduler_ticks);
     RUN(keyer_block_is_applied_only_on_a_panel_in_a_keyer_mode);

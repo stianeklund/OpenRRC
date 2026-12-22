@@ -115,6 +115,8 @@ Flash a stock vendor firmware `.img` the same way, over XMODEM or through the we
 - **Audio stream toggle.** Turns off active audio streaming while keeping RTP keep-alives and PTT signaling active
   (incoming peer audio is dropped). Useful for digital modes whose audio does not go through the RRC link. Available in
   any program mode from the **Audio** web page or console radio menu.
+- **Audio mute by CAT command (mode 20).** A CAT controller can mute and release the audio stream with `RRM1;` and
+  `RRM0;`, and query it with `RRM;`. The mute ends with the call. See [the command description](docs/rrm_audio_mute.md).
 - **Local sidetone source switches.** Separate on/off switches for key input (straight key, external keyer, or USB
   DTR), paddle, and WinKeyer on the **Keyer** web page (under **Sidetone**, Control unit only) and in the radio console
   menu (`k`, `p`, `w`). Setting **Sidetone Hz** to `0` still turns off all local sidetone.

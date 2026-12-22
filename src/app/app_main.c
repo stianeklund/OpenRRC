@@ -407,6 +407,15 @@ void app_apply_audio_quality(struct app *a, int quality)
 }
 
 static void rm_audio(void *c, int q) { app_apply_audio_quality(c, q); }
+/* Mode 20 "RRM" command: a mute in RAM on top of the saved audio stream option. Either one keeps the stream off. */
+static uint8_t rm_rtp_mute(void *c, int request)
+{
+    struct app *a = c;
+    if (request >= 0)
+        a->rtp_mute_override = request != 0;
+    a->rtp_env.audio_off = a->options.audio_off || a->rtp_mute_override;
+    return (uint8_t)((a->rtp_mute_override ? 1u : 0u) | (a->rtp_env.audio_off ? 2u : 0u));
+}
 static void rm_led(void *c, unsigned i, uint16_t p) { status_led_set(&((struct app *)c)->led, i, p); }
 /* The radio modes run before the ext_io module is initialised, so the contact is read through the platform hal. */
 static bool in0_pin_high(const struct app *a)
@@ -509,7 +518,7 @@ bool app_audio_off_get(const struct app *a)
 void app_audio_off_set(struct app *a, bool off)
 {
     a->options.audio_off = off;
-    a->rtp_env.audio_off = off;
+    a->rtp_env.audio_off = off || a->rtp_mute_override;
 }
 
 uint8_t app_sidetone_sources_get(const struct app *a)
@@ -866,6 +875,7 @@ static void boot_radio(struct app *a)
     rm.ctx = a;
     rm.system_ready = rm_ready;
     rm.audio_set_coding = rm_audio;
+    rm.rtp_mute = rm_rtp_mute;
     rm.led_set = rm_led;
     rm.pin_read = rm_pin_read;
     rm.pin_write = rm_pin_write;
@@ -1157,7 +1167,7 @@ void app_poll(struct app *a)
     a->rtp_env.rx_silent = a->mixer.sildet.silent;
     a->rtp_env.log_ptt = a->debug_level != 0;
     a->rtp_env.tx_inhibit = cw_keyer_rx_hold(&a->keyer);
-    a->rtp_env.audio_off = a->options.audio_off;
+    a->rtp_env.audio_off = a->options.audio_off || a->rtp_mute_override;
     trace(a, APP_TRACE_RTP_SEND);
     rtp_send(&a->rtp);
     scheduler_service(&a->sched);
