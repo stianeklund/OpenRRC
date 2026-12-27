@@ -552,7 +552,8 @@ static void test_sys_stun_test_queues_a_test_of_the_sip_port(void)
     CHECK_EQ_INT((int)settings_get_number(&r.app.settings, SETTING_SIP_PORT), r.app.stun.client.slots[0].local_port);
     r.out_len = 0;
     type(&r, "9" "\r");                                  /* empty: the default server */
-    CHECK_EQ_STR("stun.ekiga.net", r.app.stun.client.slots[1].host);
+    CHECK(strstr(r.out, "STUN server (empty: stun.sipgate.net)") != NULL);
+    CHECK_EQ_STR("stun.sipgate.net", r.app.stun.client.slots[1].host);
 }
 
 static void test_sys_stun_callback_prints_the_result(void)

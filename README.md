@@ -172,7 +172,9 @@ These changes do not affect compatibility with stock units:
   This prevents buffer overruns, corrupted audio queues, cut-off long frames, and serial ports that stop responding.
 - **Safer web interface.** If two people upload a file at the same time, the second upload is rejected cleanly. Hidden vendor
   service pages are gone. If you lose your web login, reset it from the serial console.
-- **Better STUN support.** Requests use random IDs, and OpenRRC checks both the address and the port in the replies.
+- **A more accurate NAT test.** The STUN test in the serial console (`s`, then `9`) shows what type of NAT the unit is behind.
+  STUN is not used for calls, the same as in the stock firmware. For calls over the internet, the router at the radio unit
+  must forward the SIP, audio, and command ports.
 - **Cleaner tones and regular time updates.** Tones have less distortion, and the clock syncs over SNTP every 6 hours.
 
 ## Roadmap

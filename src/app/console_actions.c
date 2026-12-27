@@ -48,7 +48,9 @@ enum {
     UNIT_RADIO = 2
 };
 
-static const char STUN_DEFAULT_SERVER[] = "stun.ekiga.net";   /* typed server left empty */
+/* Typed server left empty. The NAT test needs a server that answers requests without the RFC 5389 magic cookie and names a
+ * second address (CHANGED-ADDRESS). Deviation from v2.95, whose default server no longer answers. */
+#define STUN_DEFAULT_SERVER "stun.sipgate.net"
 static const char NOT_AVAILABLE[] = "not available in this build\n";
 static const char SETUP_SAVE_FAILED[] = "\nsettings not saved\n";
 /* Body of the console's SIP INFO test (sip menu key 5). The peer acts only on the radio bodies it knows ("8VOn",
@@ -694,7 +696,7 @@ static void sys_stun_test(struct console_actions *c)
     char server[CONSOLE_ACTIONS_PROMPT_MAX + 1];
     int request;
 
-    if (prompt_line(c, "STUN server (empty: stun.ekiga.net)", server, sizeof server) == 0)
+    if (prompt_line(c, "STUN server (empty: " STUN_DEFAULT_SERVER ")", server, sizeof server) == 0)
         strcpy(server, STUN_DEFAULT_SERVER);
     request = stun_client_request(&c->app->stun.client, server, (uint16_t)settings_get_number(&c->app->settings, SETTING_SIP_PORT),
                                   stun_test_done, c);
