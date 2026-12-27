@@ -1217,6 +1217,7 @@ static void build_d(struct radio_modes *rm)
     in->p125 = rm->hal.pin_read(rm->hal.ctx, RADIO_MODES_PIN_P125);
     in->p011 = rm->hal.pin_read(rm->hal.ctx, RADIO_MODES_PIN_P011);
     in->call_inhibit = rm->env.call_inhibit || rm->env.inhibit_connect;
+    in->call_restart = rm->env.call_restart;
 }
 
 static void enter_d(struct radio_modes *rm)

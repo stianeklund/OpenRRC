@@ -157,6 +157,7 @@ struct modes_d_inputs {
     bool p011;               /* P0.11: COM0 RXD level, mode 17 */
     bool wake;               /* connection request flags, consumed per pass */
     bool call_inhibit;
+    bool call_restart;       /* modes 18 and 20: the old call of the same caller was dropped and its new one follows at once */
 };
 
 /* ---- mode 15 transmit queue ---- */

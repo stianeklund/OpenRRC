@@ -49,6 +49,7 @@ struct fake {
     bool keyer_on;              /* stored keyer block: enable, 20 wpm, OUT0 = key line */
     uint8_t pin_writes[RC_PIN_COUNT];
     bool pin_level[RC_PIN_COUNT];
+    unsigned pin_lows[RC_PIN_COUNT]; /* times the pin was written low */
     unsigned tone_starts;       /* audio_control_hal.tone_start calls (voice 0) */
     unsigned tone_releases;
     uint16_t tone_hz;
@@ -60,6 +61,7 @@ struct fake {
     bool poll_ticks;            /* n_poll also runs one 1 ms tick (time passes while a wait runs the main loop) */
     unsigned polls;
     const char *nested_sip;     /* n_poll delivers this SIP datagram once, from 10.0.0.66 */
+    unsigned tx_at_poll;        /* n_poll delivers a CAT "TX;" datagram from 10.0.0.9 at this poll count; 0 = never */
     bool dns_done;
     uint8_t key_events[64][9];  /* timed key event datagrams sent on the radio control socket (type byte + 8 bytes) */
     unsigned key_event_count;
@@ -209,6 +211,13 @@ static bool n_wifi(void *c) { note(c, "wifi_start%.0u", 0); return false; }
 static void n_conf(void *c, const struct platform_net_params *p) { (void)p; note(c, "netif_configure%.0u", 0); }
 static bool n_up(void *c) { return ((struct fake *)c)->link_up; }
 static bool n_addr(void *c, uint8_t ip[4]) { (void)c; ip[0] = 10; ip[1] = 0; ip[2] = 0; ip[3] = 7; return true; }
+static void cat_tx_from_caller(struct app *a)
+{
+    static const uint8_t peer[4] = {10, 0, 0, 9};
+    static const uint8_t tx[] = {0, 'T', 'X', ';'};
+
+    app_udp_rx(a, PLATFORM_SOCKET_RADIO, peer, 13002, tx, sizeof tx);
+}
 static void n_poll(void *c)
 {
     struct fake *f = c;
@@ -223,6 +232,8 @@ static void n_poll(void *c)
         f->nested_sip = NULL;
         app_udp_rx(f->app, PLATFORM_SOCKET_SIP, other, 13000, (const uint8_t *)m, strlen(m));
     }
+    if (f->tx_at_poll != 0 && f->polls == f->tx_at_poll)
+        cat_tx_from_caller(f->app);
 }
 static bool n_dns_idle(void *c) { return ((struct fake *)c)->dns_done; }
 static bool n_dns_lookup(void *c, const char *h, uint8_t ip[4]) { (void)c; (void)h; (void)ip; return false; }
@@ -284,6 +295,7 @@ static void g_write(void *c, enum radioctrl_pin p, bool v)
     if ((unsigned)p < RC_PIN_COUNT) {
         ++f->pin_writes[p];
         f->pin_level[p] = v;
+        f->pin_lows[p] += v ? 0u : 1u;
     }
 }
 static bool g_read(void *c, enum radioctrl_pin p) { return p == RC_PIN_SENSE_P325 && ((struct fake *)c)->sense_p325; }
@@ -1177,7 +1189,7 @@ static void paddle_hook_reaches_the_winkeyer(void)
 struct host_line {
     uint8_t in[64];
     unsigned len, pos;
-    uint8_t out[64];
+    uint8_t out[2048];
     unsigned out_len;
 };
 static uint8_t hl_lsr(void *c) { const struct host_line *l = c; return (uint8_t)((l->pos < l->len ? 0x01u : 0u) | 0x20u); }
@@ -1228,6 +1240,114 @@ static void host_run_ms(struct uart_port *p, unsigned ms)
         app_poll(&app_instance);
         uart_port_isr(p, 0x02);
     }
+}
+
+static unsigned count_out(const struct host_line *l, const char *cmd)
+{
+    const size_t len = strlen(cmd);
+    unsigned n = 0;
+
+    for (size_t i = 0; i + len <= l->out_len; ++i)
+        n += memcmp(l->out + i, cmd, len) == 0;
+    return n;
+}
+
+static void sip_from_caller(const char *method, unsigned cseq)
+{
+    static const uint8_t src[4] = {10, 0, 0, 9};
+    static const char body[] = "v=0\r\no=- 0 0 IN IP4 10.0.0.9\r\ns=Microbit 1258\r\nc=IN IP4 10.0.0.9\r\nt=0 0\r\n"
+                               "m=audio 13001 RTP/AVP 8\r\n";
+    const bool invite = strcmp(method, "INVITE") == 0;
+    static char msg[640];
+    const int n = snprintf(msg, sizeof msg,
+                 "%s sip:1258@10.0.0.7 SIP/2.0\r\nVia: SIP/2.0/UDP 10.0.0.9:13000;branch=z9hG4bK-0000000%u\r\n"
+                 "From: \"1258\"<sip:u@10.0.0.9>;tag=00000001\r\nTo: <sip:1258@10.0.0.7>\r\nCall-ID: 1@10.0.0.9\r\n"
+                 "CSeq: %u %s\r\nUser-Agent: RRC1258-aabbccddeeff Mode=20\r\n%sContent-Length: %u\r\n\r\n%s",
+                 method, cseq, cseq, method, invite ? "Content-Type: application/sdp\r\n" : "",
+                 invite ? (unsigned)strlen(body) : 0u, invite ? body : "");
+
+    app_udp_rx(&app_instance, PLATFORM_SOCKET_SIP, src, 13000, (const uint8_t *)msg, (size_t)n);
+}
+
+/* Offset of the first `cmd` written to the radio at or after `from`, or -1. */
+static int find_out(const struct host_line *l, unsigned from, const char *cmd)
+{
+    const size_t len = strlen(cmd);
+
+    for (size_t i = from; i + len <= l->out_len; ++i)
+        if (memcmp(l->out + i, cmd, len) == 0)
+            return (int)i;
+    return -1;
+}
+
+/* Mode 20 radio unit: a re-INVITE of the caller of the call in progress (it calls again after a lost link) releases PTT, also
+ * a CAT "TX;" of the controller, but does not switch the radio off and on. The BYE of the new call switches it off. */
+static void mode20_reinvite_does_not_switch_the_radio_off(void)
+{
+    static const uint8_t peer[4] = {10, 0, 0, 9};
+    struct fake f;
+    struct host_line radio;
+    uint8_t frame[20] = {0x80, 8};
+
+    start(&f, false);
+    f.program_mode = 20;
+    (void)app_boot(&app_instance);
+    f.link_up = true;
+    app_instance.settings.raw[settings_off_sip_marker] = '\0';   /* no digest password: calls are accepted */
+    host_attach(&app_instance.uart[UART_ID_2], &radio);
+    run_ms(3000);
+    sip_from_caller("INVITE", 1);
+    run_ms(300);                                        /* the periodic handler answers */
+    CHECK_EQ_INT(SIP_STATE_IN_CALL, app_instance.sip.state);
+    CHECK(count_out(&radio, "PS1;") > 0);
+    memcpy(radio.in, "PS1;", 4);                        /* the radio answers */
+    radio.len = 4;
+    radio.pos = 0;
+    uart_port_isr(&app_instance.uart[UART_ID_2], 0x04);
+    run_ms(300);
+    CHECK(app_instance.radio.m.d.radio_on);
+    CHECK(f.pin_level[RC_PIN_POWER_P130]);
+    frame[13] = 0x02;                                   /* PTT held */
+    app_udp_rx(&app_instance, PLATFORM_SOCKET_RTP, peer, 13001, frame, sizeof frame);
+    app_poll(&app_instance);
+    CHECK_EQ_INT(1, app_instance.radio.rc.mute_flag);
+    CHECK(f.pin_level[RC_PIN_RADIO_PTT]);
+
+    radio.out_len = 0;
+    cat_tx_from_caller(&app_instance);                  /* the controller keys by CAT */
+    CHECK_EQ_INT(1, count_out(&radio, "TX;"));
+    f.pin_lows[RC_PIN_POWER_P130] = 0;
+    f.poll_ticks = true;                                /* time passes during the settle wait */
+    f.polls = 0;
+    f.tx_at_poll = 300;                                 /* a late TX; after the first RX;: refused, there is no call */
+    sip_from_caller("INVITE", 2);
+    CHECK(f.polls >= f.tx_at_poll);
+    f.tx_at_poll = 0;
+    f.poll_ticks = false;
+    cat_tx_from_caller(&app_instance);                  /* ringing: refused too */
+    CHECK_EQ_INT(SIP_STATE_RINGING, app_instance.sip.state);
+    CHECK(!app_instance.radio.m.d.radio_on);            /* the handler saw the wait without a call */
+    CHECK(!app_instance.radio.env.call_restart);
+    CHECK(!f.pin_level[RC_PIN_RADIO_PTT]);
+    CHECK_EQ_INT(0, app_instance.radio.rc.mute_flag);
+    run_ms(300);
+    CHECK_EQ_INT(SIP_STATE_IN_CALL, app_instance.sip.state);
+    CHECK_EQ_INT(0, count_out(&radio, "PS0;"));
+    CHECK_EQ_INT(1, count_out(&radio, "TX;"));              /* only the one sent in the old call */
+    CHECK(find_out(&radio, 0, "TX;") >= 0);
+    CHECK(find_out(&radio, (unsigned)find_out(&radio, 0, "TX;"), ";RX;") > 0);
+    CHECK(radio.out_len < sizeof radio.out);            /* nothing was cut off */
+    CHECK(count_out(&radio, "PS1;") > 0);
+    CHECK_EQ_INT(0, f.pin_lows[RC_PIN_POWER_P130]);
+    CHECK(f.pin_level[RC_PIN_POWER_P130]);
+
+    radio.out_len = 0;
+    sip_from_caller("BYE", 3);
+    run_ms(300);
+    CHECK_EQ_INT(SIP_STATE_IDLE, app_instance.sip.state);
+    CHECK_EQ_INT(2, count_out(&radio, "PS0;"));
+    CHECK_EQ_INT(0, count_out(&radio, "RX;"));
+    CHECK(!f.pin_level[RC_PIN_POWER_P130]);
 }
 
 static uint32_t key_event_time(const struct fake *f, unsigned i)
@@ -2145,6 +2265,7 @@ int main(void)
     RUN(usb_com1_character_timer_runs);
     RUN(sip_datagram_never_waits_for_dns);
     RUN(same_caller_reinvite_runs_the_settle_wait);
+    RUN(mode20_reinvite_does_not_switch_the_radio_off);
     RUN(peer_announcement_sets_the_com2_function);
     RUN(ptt_hold_and_out_on_off_are_read_live);
     RUN(com0_trace_switch_sets_console_blocking_in_mode_15);

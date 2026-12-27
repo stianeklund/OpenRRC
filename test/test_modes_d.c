@@ -17,6 +17,7 @@ struct fake {
     uint8_t sw[256];
     size_t sw_len;
     bool power_key, p326_out, txd;
+    unsigned power_key_lows; /* times the power key / power line was written low */
     unsigned led1_calls;
     uint16_t led1;
     int mute_calls;
@@ -65,7 +66,10 @@ static void h_sw(void *c, const uint8_t *d, size_t n, enum modes_d_hdr h)
 static void h_pin(void *c, enum modes_d_pin p, bool v)
 {
     struct fake *f = c;
-    if (p == MODES_D_PIN_POWER_KEY) f->power_key = v;
+    if (p == MODES_D_PIN_POWER_KEY) {
+        f->power_key = v;
+        f->power_key_lows += v ? 0u : 1u;
+    }
     else if (p == MODES_D_PIN_P326) f->p326_out = v;
     else f->txd = v;
 }
@@ -404,6 +408,118 @@ static void leave_radio_on_power_line(void)
             CHECK(!m.radio_on);
             CHECK(!m.remote_init_done);
         }
+    }
+}
+
+/* Times `cmd` was written to the radio since com_len was cleared. */
+static unsigned sent(const char *cmd)
+{
+    const size_t len = strlen(cmd);
+    unsigned n = 0;
+
+    for (size_t i = 0; i + len <= fk.com_len; ++i)
+        n += memcmp(fk.com + i, cmd, len) == 0;
+    return n;
+}
+
+/* A radio unit of mode 18 or 20 in a call, the radio answering. */
+static void ts590_in_call(struct modes_d *m, uint8_t mode)
+{
+    setup(m, mode, false, 4800);
+    modes_d_periodic(m);
+    m->radio_on = true;
+    modes_d_periodic(m);
+    fk.com_len = 0;
+    fk.power_key_lows = 0;
+}
+
+static void pass(struct modes_d *m, uint8_t call_state)
+{
+    m->in.call_state = call_state;
+    modes_d_periodic(m);
+}
+
+/* The SIP session drops the old call of the same caller and waits before the new one rings. */
+static void restart_wait(struct modes_d *m)
+{
+    m->in.call_restart = true;
+    for (int n = 0; n < 5; ++n)
+        pass(m, 0);
+    m->in.call_restart = false;
+}
+
+static void ts590_call_restart_keeps_the_radio_on(void)
+{
+    static const uint8_t MODES[] = {18, 20};
+
+    for (size_t i = 0; i < 2 * sizeof MODES; ++i) {
+        const bool leave = (i & 1u) != 0;     /* "leave radio on": RX; is needed all the same */
+        struct modes_d m;
+        ts590_in_call(&m, MODES[i / 2]);
+        m.cfg.leave_radio_on = leave;
+        m.remote_init_done = true;
+        fk.cat_alive = 5;
+        restart_wait(&m);
+        CHECK_EQ_INT(5, sent(";RX;"));        /* every pass, and nothing else */
+        CHECK_EQ_INT(5 * 4, fk.com_len);
+        CHECK(fk.power_key);
+        CHECK(m.radio_seen_on);
+        CHECK(!m.radio_on);
+        CHECK(!m.remote_init_done);
+        CHECK_EQ_INT(0, fk.cat_alive);
+        CHECK_EQ_INT(MODES_D_LED_OFF, fk.led1);
+        fk.com_len = 0;
+        pass(&m, 3);
+        pass(&m, 2);
+        CHECK(memcmp(fk.com, "PS1;PS;", 7) == 0);
+        m.radio_on = true;
+        pass(&m, 2);
+        CHECK_EQ_INT(0, sent("PS0;"));
+        CHECK_EQ_INT(0, sent("RX;"));
+        CHECK_EQ_INT(0, fk.power_key_lows);
+        fk.com_len = 0;
+        pass(&m, 0);                          /* the normal end of the new call */
+        CHECK_EQ_INT(leave ? 0 : 2, sent("PS0;"));
+        CHECK_EQ_INT(0, sent("RX;"));
+        CHECK_EQ_INT(leave, fk.power_key);
+        CHECK(!m.radio_seen_on);
+    }
+}
+
+/* The new call ends or fails before the periodic handler has seen it in state 2: the radio is switched off all the same. */
+static void ts590_call_restart_then_no_call_switches_off(void)
+{
+    static const uint8_t MODES[] = {18, 20};
+    static const uint8_t END[] = {0, 6};
+
+    for (unsigned i = 0; i < 8; ++i) {
+        struct modes_d m;
+        ts590_in_call(&m, MODES[i & 1u]);
+        restart_wait(&m);
+        fk.answer_state = (i & 4u) != 0 ? 2 : 3;   /* ends after the answer, or while still ringing */
+        pass(&m, 3);
+        CHECK_EQ_INT(0, sent("PS0;"));
+        CHECK(fk.power_key);
+        pass(&m, END[(i >> 1) & 1u]);
+        CHECK_EQ_INT(2, sent("PS0;"));
+        CHECK(!fk.power_key);
+        CHECK(!m.radio_seen_on);
+    }
+}
+
+/* The end of a call that is not restarted switches the radio off as before. */
+static void ts590_call_end_switches_off(void)
+{
+    static const uint8_t MODES[] = {18, 20};
+
+    for (size_t i = 0; i < sizeof MODES; ++i) {
+        struct modes_d m;
+        ts590_in_call(&m, MODES[i]);
+        pass(&m, 0);
+        CHECK_EQ_INT(2, sent("PS0;"));
+        CHECK_EQ_INT(0, sent("RX;"));
+        CHECK(!fk.power_key);
+        CHECK(!m.radio_seen_on);
     }
 }
 
@@ -1636,6 +1752,9 @@ int main(void)
     RUN(ft857_periodic_radio_site);
     RUN(leave_radio_on_power_key);
     RUN(leave_radio_on_power_line);
+    RUN(ts590_call_restart_keeps_the_radio_on);
+    RUN(ts590_call_restart_then_no_call_switches_off);
+    RUN(ts590_call_end_switches_off);
     RUN(ft857_periodic_control_panel);
     RUN(ft100_framing);
     RUN(ftm350_control_panel_mute_tracking);

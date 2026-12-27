@@ -196,14 +196,17 @@ static void sip_rtp_off(void *c) { rtp_disable(&((struct app *)c)->rtp); }
 static void sip_rtp_watch(void *c, uint8_t seconds) { rtp_set_rx_timeout(&((struct app *)c)->rtp, seconds); }
 
 /* Arm the radio settle counter (50, or 200 in modes 15 and 16, 10 ms ticks) and run the main loop until the 10 ms
- * radio tick has counted it down. */
+ * radio tick has counted it down. The radio mode handlers see no call meanwhile; call_restart tells them that the caller's
+ * new call follows. */
 static void sip_settle_wait(void *c)
 {
     struct app *a = c;
 
     radioctrl_start_settle_wait(&a->radio.rc);
+    a->radio.env.call_restart = true;
     while (!radioctrl_settle_done(&a->radio.rc))
         app_poll(a);
+    a->radio.env.call_restart = false;
 }
 
 static void sip_peer_ip(void *c, const uint8_t ip[4])

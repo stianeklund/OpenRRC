@@ -101,6 +101,7 @@ struct radio_modes_env {
     uint8_t negotiated_quality;
     bool keep_radio_on;
     bool leave_radio_on;          /* OpenRRC option, radio unit: the end of a call does not switch the radio off, read live */
+    bool call_restart;            /* the old call of the same caller was dropped and its new one follows at once */
     bool keyer_speed_sync;
     bool call_inhibit;
     uint8_t ts590_pass;           /* OpenRRC option of program mode 20 (enum modes_d_ts590_pass), read live */

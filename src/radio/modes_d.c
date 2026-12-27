@@ -1156,8 +1156,8 @@ static void ts590_power_off(struct modes_d *m)
     dbg(m, "TS-590 power off sent");
 }
 
-/* Radio unit, modes 18 to 20: the power line drops when there is no call. With "leave radio on" it keeps its level: low after a
- * restart, high after a call. */
+/* Radio unit, modes 18 to 20: the power line drops when there is no call (modes 18 and 20: not while the caller restarts its
+ * call). With "leave radio on" it keeps its level: low after a restart of the unit, high after a call. */
 static void rs_power_line_off(struct modes_d *m)
 {
     if (!m->cfg.leave_radio_on)
@@ -1193,14 +1193,22 @@ static void ts590_periodic(struct modes_d *m)
         switch (s) {
         case 0:
             if (m->radio_seen_on) {
-                ts590_power_off(m);
+                if (!m->in.call_restart)
+                    ts590_power_off(m);
+                else   /* no PS0; here, so a TX; from the controller would outlive the call it was sent in; the first ';'
+                        * ends a command that reached the radio only in part */
+                    radio_write_str(m, ";RX;");
                 m->radio_on = false;
                 m->remote_init_done = false;
                 m->hal.set_cat_alive(m->hal.ctx, 0);
             }
-            m->radio_seen_on = false;
             led1(m, MODES_D_LED_OFF);
-            rs_power_line_off(m);
+            /* OpenRRC deviation: while the caller restarts its call the radio stays on. radio_seen_on stays set, so it is
+             * still switched off if the new call ends or fails at any point. */
+            if (!m->in.call_restart) {
+                m->radio_seen_on = false;
+                rs_power_line_off(m);
+            }
             return;
         case 2:
             m->radio_seen_on = true;
@@ -1221,7 +1229,6 @@ static void ts590_periodic(struct modes_d *m)
             if (m->hal.sip_answer(m->hal.ctx) != 2)
                 return;
             m->hal.set_codec(m->hal.ctx, true);
-            m->radio_seen_on = false;
             led1(m, MODES_D_LED_OFF);
             m->hal.pin_set(m->hal.ctx, MODES_D_PIN_POWER_KEY, true);
             m->radio_on = false;
